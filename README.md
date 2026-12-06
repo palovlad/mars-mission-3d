@@ -2,7 +2,7 @@
 
 Interaktywna, statyczna wizualizacja **3D WebGL2** załogowej misji na Marsa według architektury SpaceX / Elona Muska (**Starship + Super Heavy, tankowanie orbitalne w LEO, Trans-Mars Injection, transfer Hohmanna, wejście w atmosferę Marsa *belly-flop* + lądowanie *flip-and-burn*, produkcja paliwa Sabatiera ISRU oraz powrót na Ziemię**).
 
-🔗 **Live Demo (GitHub Pages):** https://palovlad.github.io/tothemars/
+🔗 **Live Demo (GitHub Pages):** https://palovlad.github.io/mars-mission-3d/
 
 ---
 
