@@ -1,0 +1,324 @@
+<!DOCTYPE html>
+<html lang="pl">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
+  <meta name="description" content="Interaktywna wizualizacja 3D WebGL załogowej misji Starship na Marsa wg architektury SpaceX: tankowanie orbitalne, TMI, przelot Hohmanna, lądowanie EDL, produkcja paliwa Sabatiera ISRU i powrót na Ziemię." />
+  <meta name="theme-color" content="#06080c" />
+  <title>MARS MISSION 3D — Starship Architecture</title>
+  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='14' fill='%23080c12'/%3E%3Ccircle cx='46' cy='18' r='9' fill='%23d95f32'/%3E%3Cpath d='M32 10c6 8 8 18 8 28H24c0-10 2-20 8-28z' fill='%23e2e8f0'/%3E%3Cpath d='M24 30l-6 8h6zm16 0l6 8h-6z' fill='%2394a3b8'/%3E%3Cpath d='M27 38h10l-5 16z' fill='%23f59e0b'/%3E%3C/svg%3E" />
+  <link rel="stylesheet" href="./src/styles/main.css" />
+</head>
+<body>
+  <div id="app">
+    <canvas id="webgl-canvas" aria-label="Wizualizacja 3D misji Starship na Marsa"></canvas>
+
+    <!-- Fallback / Error Diagnostics Overlay (M7 guarantee) -->
+    <div id="fallback-notice" class="fallback-notice hidden" role="status"></div>
+
+    <!-- Top Mission Header -->
+    <header class="top-hud" id="top-hud">
+      <div class="brand-cluster">
+        <div class="brand-title-row">
+          <span class="mission-dot" id="mission-status-dot" title="Status misji"></span>
+          <h1 class="app-title">MARS MISSION 3D</h1>
+          <span class="scale-badge" title="Odległości planet i promienie są przeskalowane logarytmicznie/artystycznie, aby planety i statek były jednocześnie czytelne">
+            SKALA LOGARYTMICZNA / ARTYSTYCZNA
+          </span>
+        </div>
+        <div class="subtitle-row">
+          <span id="hud-phase-label" class="hud-phase-pill">FAZA 1/6 · START &amp; TANKOWANIE LEO</span>
+          <span id="hud-window-date" class="hud-date-label">2026-11-18</span>
+        </div>
+      </div>
+
+      <div class="top-controls">
+        <!-- Camera Modes -->
+        <div class="segmented-group" role="group" aria-label="Tryb kamery">
+          <button type="button" class="seg-btn active" id="cam-mission" data-cam="mission" title="Kamera śledzi statek Starship">
+            Statek
+          </button>
+          <button type="button" class="seg-btn" id="cam-system" data-cam="system" title="Widok układu Ziemia–Słońce–Mars">
+            Układ
+          </button>
+          <button type="button" class="seg-btn" id="cam-free" data-cam="free" title="Swobodna kamera orbitalna (przeciągnij / pinch-zoom / 2x tap reset)">
+            Swobodna
+          </button>
+        </div>
+
+        <!-- Audio Toggle (Muted by default, autoplay OFF) -->
+        <button type="button" class="icon-btn" id="btn-audio" aria-pressed="false" title="Syntezator dźwięku silników (domyślnie wyciszony)">
+          <span id="audio-label">DŹWIĘK: WYŁ</span>
+        </button>
+
+        <!-- FPS & Quality Governor Badge (M2 proof) -->
+        <div class="fps-readout" id="fps-readout" title="Licznik klatek WebGL2 oraz status adaptacyjnej jakości">
+          <span id="fps-value">60 FPS</span>
+          <span class="fps-sep">·</span>
+          <span id="quality-badge" class="quality-ok">WebGL2</span>
+        </div>
+
+        <!-- Mobile Drawer Toggle (< 768px) -->
+        <button type="button" class="drawer-toggle-btn" id="btn-drawer-toggle" aria-expanded="false" aria-controls="side-panel">
+          Panel Misji
+        </button>
+      </div>
+    </header>
+
+    <!-- 3D Fail-State Alert Banner -->
+    <div id="fail-banner" class="fail-banner hidden" role="alert">
+      <div class="fail-banner-text">
+        <strong id="fail-title">AWARIA MISJI</strong>
+        <span id="fail-desc">Parametry poza zakresem nominalnym.</span>
+      </div>
+      <button type="button" class="reset-inline-btn" id="btn-banner-reset">
+        RESET DO MISJI SUKCESU
+      </button>
+    </div>
+
+    <!-- Side Panel / Mobile Bottom-Sheet Drawer -->
+    <aside id="side-panel" class="side-panel" aria-label="Dane i ustawienia misji">
+      <div class="drawer-grabber" id="drawer-grabber" aria-hidden="true">
+        <span class="grabber-bar"></span>
+      </div>
+
+      <div class="panel-tabs" role="tablist">
+        <button type="button" role="tab" aria-selected="true" class="panel-tab active" id="tab-btn-telemetry" data-tab="telemetry">
+          Telemetria
+        </button>
+        <button type="button" role="tab" aria-selected="false" class="panel-tab" id="tab-btn-settings" data-tab="settings">
+          Ustawienia
+        </button>
+        <button type="button" role="tab" aria-selected="false" class="panel-tab" id="tab-btn-arch" data-tab="arch">
+          Dane Muska
+        </button>
+        <button type="button" class="drawer-close-btn" id="btn-drawer-close" aria-label="Zamknij panel">
+          ✕
+        </button>
+      </div>
+
+      <!-- Always-accessible Happy Path Reset -->
+      <div class="reset-bar">
+        <button type="button" class="btn-reset-success" id="btn-reset-mission">
+          ↺ RESET DO MISJI SUKCESU
+        </button>
+      </div>
+
+      <!-- TAB 1: TELEMETRY -->
+      <section class="tab-panel active" id="panel-telemetry" role="tabpanel">
+        <div class="phase-card">
+          <div class="phase-card-header">
+            <span class="phase-index" id="tel-phase-num">FAZA 1 / 6</span>
+            <span class="mission-outcome-chip nominal" id="tel-outcome-chip">NOMINALNA</span>
+          </div>
+          <h2 class="phase-card-title" id="tel-phase-name">Launch &amp; Orbital Refueling</h2>
+          <p class="phase-card-desc" id="tel-phase-desc">
+            Start Super Heavy (33× Raptor) z Boca Chica, separacja boostera i 5 lotów tankera Starship napełniających zbiorniki CH₄/LOX na niskiej orbicie okołoziemskiej.
+          </p>
+        </div>
+
+        <div class="telemetry-grid">
+          <div class="tel-cell">
+            <span class="tel-label">CZAS MISJI</span>
+            <span class="tel-val mono" id="tel-met">D+000 · 00:00</span>
+          </div>
+          <div class="tel-cell">
+            <span class="tel-label">PRĘDKOŚĆ</span>
+            <span class="tel-val mono" id="tel-velocity">7.80 km/s</span>
+          </div>
+          <div class="tel-cell">
+            <span class="tel-label">MANEWR Δv</span>
+            <span class="tel-val mono" id="tel-deltav">9.40 km/s</span>
+          </div>
+          <div class="tel-cell">
+            <span class="tel-label">DYSTANS OD ZIEMI</span>
+            <span class="tel-val mono" id="tel-distance">400 km (LEO)</span>
+          </div>
+        </div>
+
+        <!-- Propellant & Sabatier ISRU Bars -->
+        <div class="gauge-group">
+          <div class="gauge-row">
+            <div class="gauge-header">
+              <span>Paliwo Starship (CH₄ + LOX)</span>
+              <span class="mono" id="tel-fuel-pct">100%</span>
+            </div>
+            <div class="gauge-track">
+              <div class="gauge-fill fuel" id="bar-fuel" style="width: 100%"></div>
+            </div>
+          </div>
+
+          <div class="gauge-row">
+            <div class="gauge-header">
+              <span>ISRU Sabatier (CO₂ + H₂O → CH₄ + LOX)</span>
+              <span class="mono" id="tel-isru-pct">0%</span>
+            </div>
+            <div class="gauge-track">
+              <div class="gauge-fill isru" id="bar-isru" style="width: 0%"></div>
+            </div>
+            <div class="gauge-sub" id="tel-return-countdown">
+              Okno powrotne za: D+735 (synodyka Ziemia–Mars)
+            </div>
+          </div>
+        </div>
+
+        <!-- Real Synodic Launch Windows -->
+        <div class="window-selector-box">
+          <label for="select-launch-window" class="control-label">
+            Okno startowe Ziemia → Mars (cykl ~25,6 mies.)
+          </label>
+          <select id="select-launch-window" class="window-select">
+            <option value="0">Listopad 2026 (Opozycja 2026/27 · pierwsze testy i załoga)</option>
+            <option value="1">Styczeń 2029 (Okno +25,6 mies. · rozbudowa bazy ISRU)</option>
+            <option value="2">Marzec 2031 (Okno +51,2 mies. · konwój Cargo + Crew)</option>
+            <option value="3">Maj 2033 (Okno +76,8 mies. · skala kolonizacyjna)</option>
+          </select>
+        </div>
+      </section>
+
+      <!-- TAB 2: SETTINGS & FAIL STATES -->
+      <section class="tab-panel" id="panel-settings" role="tabpanel">
+        <p class="settings-intro">
+          Domyślne nastawy gwarantują pełny sukces misji. Zmiana poza bezpieczne widełki wywołuje fizyczne scenariusze awaryjne widoczne bezpośrednio w scenie 3D.
+        </p>
+
+        <!-- Slider 1: Thrust -->
+        <div class="slider-block">
+          <div class="slider-header">
+            <label for="slider-thrust">Siła ciągu silników Raptor</label>
+            <span class="slider-readout mono" id="val-thrust">100%</span>
+          </div>
+          <input type="range" id="slider-thrust" min="50" max="150" step="1" value="100" />
+          <div class="slider-hint" id="hint-thrust">
+            Nominalnie 100%. Poniżej 65%: brak ciągu i paliwa na EDL / powrót (marsjański złom).
+          </div>
+        </div>
+
+        <!-- Slider 2: Cargo Mass -->
+        <div class="slider-block">
+          <div class="slider-header">
+            <label for="slider-cargo">Masa ładunku (Cargo)</label>
+            <span class="slider-readout mono" id="val-cargo">100 t</span>
+          </div>
+          <input type="range" id="slider-cargo" min="0" max="150" step="1" value="100" />
+          <div class="slider-hint" id="hint-cargo">
+            Cel Muska: 100 t. Zbyt duża masa (&gt;125 t) = deficyt paliwa na manewr powrotny TEI.
+          </div>
+        </div>
+
+        <!-- Slider 3: ISRU Rate -->
+        <div class="slider-block">
+          <div class="slider-header">
+            <label for="slider-isru">Tempo produkcji ISRU (Sabatier)</label>
+            <span class="slider-readout mono" id="val-isru">100%</span>
+          </div>
+          <input type="range" id="slider-isru" min="50" max="200" step="1" value="100" />
+          <div class="slider-hint" id="hint-isru">
+            Poniżej 75%: niedobór CH₄/LOX przed oknem powrotnym → opóźnienie o +26 mies.
+          </div>
+        </div>
+
+        <!-- Slider 4: Entry Angle -->
+        <div class="slider-block">
+          <div class="slider-header">
+            <label for="slider-angle">Kąt wejścia w atmosferę Marsa</label>
+            <span class="slider-readout mono" id="val-angle">-12.5°</span>
+          </div>
+          <input type="range" id="slider-angle" min="-22" max="-6" step="0.5" value="-12.5" />
+          <div class="slider-hint" id="hint-angle">
+            Optymalnie -12.5°. Poniżej -16.5° (za stromo) = spalenie; powyżej -9.0° (za płytko) = odbicie od atmosfery.
+          </div>
+        </div>
+
+        <label class="checkbox-row" for="chk-spin">
+          <input type="checkbox" id="chk-spin" checked />
+          <span>Powolny obrót statku w fazie Cruise (Spin Gravity)</span>
+        </label>
+      </section>
+
+      <!-- TAB 3: MUSK ARCHITECTURE NUMBERS -->
+      <section class="tab-panel" id="panel-arch" role="tabpanel">
+        <ul class="spec-facts-list">
+          <li>
+            <strong>Starship + Super Heavy:</strong> ~120 m wysokości, stal nierdzewna 304L, <strong>33× silniki Raptor</strong> w pierwszym stopniu i 6× Raptor w statku, cel: <strong>100+ t cargo</strong> na powierzchnię Marsa.
+          </li>
+          <li>
+            <strong>Tankowanie orbitalne (LEO):</strong> pełne dotankowanie Starshipa na orbicie Ziemi przez dedykowane tankery umożliwia zabranie 100 t ładunku aż na powierzchnię Czerwonej Planety.
+          </li>
+          <li>
+            <strong>Okno synodyczne:</strong> układ Ziemia–Mars ustawia się do transferu Hohmanna średnio co <strong>~25,6 miesiąca (~780 dni)</strong>.
+          </li>
+          <li>
+            <strong>Przelot międzyplanetarny:</strong> transfer trwa <strong>~6 miesięcy (~180 dni)</strong> w jedną stronę z wejściem atmosferycznym ~7,5 km/s i hamowaniem <em>belly-flop</em> (osłona termiczna pochłania &gt;99% energii kinetycznej).
+          </li>
+          <li>
+            <strong>ISRU (reakcja Sabatiera):</strong> z marsjańskiego $\text{CO}_2$ i podpowierzchniowego lodu $\text{H}_2\text{O}$ powstaje ciekły metan ($\text{CH}_4$) oraz ciekły tlen ($\text{LOX}$) — powrót bez wożenia paliwa z Ziemi.
+          </li>
+          <li>
+            <strong>Cel kolonizacyjny:</strong> docelowa flota <strong>1000 statków Starship</strong> startujących w każdym oknie synodycznym, by zbudować samowystarczalne miasto dla <strong>1 000 000 ludzi</strong>.
+          </li>
+        </ul>
+      </section>
+    </aside>
+
+    <!-- Bottom Thumb-Friendly Timeline Scrubber & Logarithmic Time Warp -->
+    <footer class="bottom-dock" id="bottom-dock">
+      <div class="warp-row">
+        <div class="clock-cluster">
+          <button type="button" class="play-btn" id="btn-play-toggle" aria-label="Wstrzymaj lub wznów symulację" title="Spacja: Pauza / Start">
+            ⏸
+          </button>
+          <div class="clock-readout">
+            <span class="clock-met mono" id="dock-clock">D+000 · 00:00</span>
+            <span class="clock-warp-badge mono" id="dock-warp-label">WARP 1×</span>
+          </div>
+        </div>
+
+        <div class="warp-buttons" role="group" aria-label="Przyspieszenie czasu TIME WARP">
+          <button type="button" class="warp-btn" data-warp="0">PAUZA</button>
+          <button type="button" class="warp-btn active" data-warp="1">1×</button>
+          <button type="button" class="warp-btn" data-warp="10">10×</button>
+          <button type="button" class="warp-btn" data-warp="100">100×</button>
+          <button type="button" class="warp-btn" data-warp="1000">1 000×</button>
+          <button type="button" class="warp-btn" data-warp="10000">10 000×</button>
+        </div>
+      </div>
+
+      <div class="scrubber-row">
+        <input
+          type="range"
+          id="timeline-scrubber"
+          class="timeline-scrubber"
+          min="0"
+          max="1000"
+          step="1"
+          value="0"
+          aria-label="Oś czasu 6 faz misji na Marsa"
+        />
+        <div class="phase-steps" role="group" aria-label="Skok do fazy misji">
+          <button type="button" class="phase-step active" data-phase="0">
+            <span class="step-num">1</span><span class="step-txt">LEO &amp; Tank</span>
+          </button>
+          <button type="button" class="phase-step" data-phase="1">
+            <span class="step-num">2</span><span class="step-txt">TMI</span>
+          </button>
+          <button type="button" class="phase-step" data-phase="2">
+            <span class="step-num">3</span><span class="step-txt">Cruise</span>
+          </button>
+          <button type="button" class="phase-step" data-phase="3">
+            <span class="step-num">4</span><span class="step-txt">Mars EDL</span>
+          </button>
+          <button type="button" class="phase-step" data-phase="4">
+            <span class="step-num">5</span><span class="step-txt">ISRU</span>
+          </button>
+          <button type="button" class="phase-step" data-phase="5">
+            <span class="step-num">6</span><span class="step-txt">Powrót</span>
+          </button>
+        </div>
+      </div>
+    </footer>
+  </div>
+
+  <script type="module" src="./src/main.js"></script>
+</body>
+</html>
