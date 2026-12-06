@@ -3,15 +3,15 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
-  <meta name="description" content="Interaktywna wizualizacja 3D WebGL załogowej misji Starship na Marsa wg architektury SpaceX: tankowanie orbitalne, TMI, przelot Hohmanna, lądowanie EDL, produkcja paliwa Sabatiera ISRU i powrót na Ziemię." />
-  <meta name="theme-color" content="#06080c" />
-  <title>MARS MISSION 3D — Starship Architecture</title>
+  <meta name="description" content="Pełnoskalowa symulacja 3D WebGL2 misji załogowej Starship na Marsa i powrotu na Ziemię — od zapłonu T-3s na Starbase i złapania boostera Super Heavy, przez tankowanie LEO, TMI, transfer Hohmanna, belly-flop i bazę Sabatiera ISRU na Marsie, po powrót na wieżę Starbase." />
+  <meta name="theme-color" content="#05070b" />
+  <title>MARS MISSION 3D — Starship Full-Scale Sim</title>
   <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='14' fill='%23080c12'/%3E%3Ccircle cx='46' cy='18' r='9' fill='%23d95f32'/%3E%3Cpath d='M32 10c6 8 8 18 8 28H24c0-10 2-20 8-28z' fill='%23e2e8f0'/%3E%3Cpath d='M24 30l-6 8h6zm16 0l6 8h-6z' fill='%2394a3b8'/%3E%3Cpath d='M27 38h10l-5 16z' fill='%23f59e0b'/%3E%3C/svg%3E" />
   <link rel="stylesheet" href="./src/styles/main.css" />
 </head>
 <body>
   <div id="app">
-    <canvas id="webgl-canvas" aria-label="Wizualizacja 3D misji Starship na Marsa"></canvas>
+    <canvas id="webgl-canvas" aria-label="Pełnoskalowa wizualizacja 3D misji Starship na Marsa"></canvas>
 
     <!-- Fallback / Error Diagnostics Overlay (M7 guarantee) -->
     <div id="fallback-notice" class="fallback-notice hidden" role="status"></div>
@@ -22,23 +22,29 @@
         <div class="brand-title-row">
           <span class="mission-dot" id="mission-status-dot" title="Status misji"></span>
           <h1 class="app-title">MARS MISSION 3D</h1>
-          <span class="scale-badge" title="Odległości planet i promienie są przeskalowane logarytmicznie/artystycznie, aby planety i statek były jednocześnie czytelne">
-            SKALA LOGARYTMICZNA / ARTYSTYCZNA
+          <span class="scale-badge" title="Fizyka metryczna 1:1 (R_Ziemi=6371km, R_Marsa=3389.5km, Starship=121m) oraz tryb widoku Układu Słonecznego">
+            FIZYKA 1:1 · STARBASE ↔ MARS
           </span>
         </div>
         <div class="subtitle-row">
-          <span id="hud-phase-label" class="hud-phase-pill">FAZA 1/6 · START &amp; TANKOWANIE LEO</span>
+          <span id="hud-phase-label" class="hud-phase-pill">FAZA 1/6 · STARBASE LAUNCH, CATCH &amp; LEO</span>
           <span id="hud-window-date" class="hud-date-label">2026-11-18</span>
         </div>
       </div>
 
       <div class="top-controls">
-        <!-- Camera Modes -->
+        <!-- 5 Camera Modes (Statek, Booster, Wieża, Układ, Swobodna) -->
         <div class="segmented-group" role="group" aria-label="Tryb kamery">
           <button type="button" class="seg-btn active" id="cam-mission" data-cam="mission" title="Kamera śledzi statek Starship">
             Statek
           </button>
-          <button type="button" class="seg-btn" id="cam-system" data-cam="system" title="Widok układu Ziemia–Słońce–Mars">
+          <button type="button" class="seg-btn" id="cam-booster" data-cam="booster" title="Kamera śledzi powrót boostera Super Heavy do wieży">
+            Booster
+          </button>
+          <button type="button" class="seg-btn" id="cam-pad" data-cam="pad" title="Widok ze stanowiska Starbase lub bazy Mars">
+            Wieża
+          </button>
+          <button type="button" class="seg-btn" id="cam-system" data-cam="system" title="Widok układu Ziemia–Słońce–Mars i orbity Hohmanna">
             Układ
           </button>
           <button type="button" class="seg-btn" id="cam-free" data-cam="free" title="Swobodna kamera orbitalna (przeciągnij / pinch-zoom / 2x tap reset)">
@@ -60,10 +66,16 @@
 
         <!-- Mobile Drawer Toggle (< 768px) -->
         <button type="button" class="drawer-toggle-btn" id="btn-drawer-toggle" aria-expanded="false" aria-controls="side-panel">
-          Panel Misji
+          Panel
         </button>
       </div>
     </header>
+
+    <!-- Live Flight Event Callout Toast -->
+    <div id="event-toast" class="event-toast hidden" role="status">
+      <span class="event-dot"></span>
+      <span id="event-toast-text">ZAPŁON 33× RAPTOR</span>
+    </div>
 
     <!-- 3D Fail-State Alert Banner -->
     <div id="fail-banner" class="fail-banner hidden" role="alert">
@@ -77,7 +89,7 @@
     </div>
 
     <!-- Side Panel / Mobile Bottom-Sheet Drawer -->
-    <aside id="side-panel" class="side-panel" aria-label="Dane i ustawienia misji">
+    <aside id="side-panel" class="side-panel" aria-label="Telemetria i ustawienia misji">
       <div class="drawer-grabber" id="drawer-grabber" aria-hidden="true">
         <span class="grabber-bar"></span>
       </div>
@@ -104,43 +116,79 @@
         </button>
       </div>
 
-      <!-- TAB 1: TELEMETRY -->
+      <!-- TAB 1: TELEMETRY WEBCAST -->
       <section class="tab-panel active" id="panel-telemetry" role="tabpanel">
         <div class="phase-card">
           <div class="phase-card-header">
             <span class="phase-index" id="tel-phase-num">FAZA 1 / 6</span>
             <span class="mission-outcome-chip nominal" id="tel-outcome-chip">NOMINALNA</span>
           </div>
-          <h2 class="phase-card-title" id="tel-phase-name">Launch &amp; Orbital Refueling</h2>
+          <h2 class="phase-card-title" id="tel-phase-name">Launch, Super Heavy Catch &amp; LEO</h2>
           <p class="phase-card-desc" id="tel-phase-desc">
-            Start Super Heavy (33× Raptor) z Boca Chica, separacja boostera i 5 lotów tankera Starship napełniających zbiorniki CH₄/LOX na niskiej orbicie okołoziemskiej.
+            Zapłon 33× Raptor w Boca Chica, Max-Q, Hot-Staging, powrót boostera na wieżę Mechazilla i tankowanie w LEO.
           </p>
         </div>
 
+        <!-- 8-cell SpaceX Webcast Telemetry Grid -->
         <div class="telemetry-grid">
           <div class="tel-cell">
-            <span class="tel-label">CZAS MISJI</span>
-            <span class="tel-val mono" id="tel-met">D+000 · 00:00</span>
+            <span class="tel-label">CZAS MANEWRU</span>
+            <span class="tel-val mono" id="tel-maneuver-t">T−00:00:03</span>
+          </div>
+          <div class="tel-cell">
+            <span class="tel-label">WYSOKOŚĆ</span>
+            <span class="tel-val mono" id="tel-altitude">18 m</span>
           </div>
           <div class="tel-cell">
             <span class="tel-label">PRĘDKOŚĆ</span>
-            <span class="tel-val mono" id="tel-velocity">7.80 km/s</span>
+            <span class="tel-val mono" id="tel-velocity">0.00 km/s</span>
+          </div>
+          <div class="tel-cell">
+            <span class="tel-label">MACH · MAX-Q</span>
+            <span class="tel-val mono" id="tel-mach-q">M 0.00 · 0.0 kPa</span>
+          </div>
+          <div class="tel-cell">
+            <span class="tel-label">PRZECIĄŻENIE</span>
+            <span class="tel-val mono" id="tel-gforce">1.00 G</span>
+          </div>
+          <div class="tel-cell">
+            <span class="tel-label">APO × PERY</span>
+            <span class="tel-val mono" id="tel-apoperi">0 × 0 km</span>
           </div>
           <div class="tel-cell">
             <span class="tel-label">MANEWR Δv</span>
-            <span class="tel-val mono" id="tel-deltav">9.40 km/s</span>
+            <span class="tel-val mono" id="tel-deltav">0.00 km/s</span>
           </div>
           <div class="tel-cell">
-            <span class="tel-label">DYSTANS OD ZIEMI</span>
-            <span class="tel-val mono" id="tel-distance">400 km (LEO)</span>
+            <span class="tel-label">POZYCJA</span>
+            <span class="tel-val mono" id="tel-distance">Starbase · Boca Chica</span>
           </div>
+        </div>
+
+        <!-- Live 2D Trajectory Profile Canvas -->
+        <div class="plot-box">
+          <div class="plot-header">
+            <span>Profil trajektorii (Wysokość / Zasięg)</span>
+            <span class="mono" id="tel-booster-status">BOOSTER: GOTOWY</span>
+          </div>
+          <canvas id="trajectory-canvas" width="300" height="82" aria-label="Wykres profilu trajektorii lotu"></canvas>
         </div>
 
         <!-- Propellant & Sabatier ISRU Bars -->
         <div class="gauge-group">
           <div class="gauge-row">
             <div class="gauge-header">
-              <span>Paliwo Starship (CH₄ + LOX)</span>
+              <span>Super Heavy (Stage 0 · 33× Raptor)</span>
+              <span class="mono" id="tel-booster-pct">100%</span>
+            </div>
+            <div class="gauge-track">
+              <div class="gauge-fill booster" id="bar-booster-fuel" style="width: 100%"></div>
+            </div>
+          </div>
+
+          <div class="gauge-row">
+            <div class="gauge-header">
+              <span>Starship (Stage 2 · CH₄ + LOX)</span>
               <span class="mono" id="tel-fuel-pct">100%</span>
             </div>
             <div class="gauge-track">
@@ -179,7 +227,7 @@
       <!-- TAB 2: SETTINGS & FAIL STATES -->
       <section class="tab-panel" id="panel-settings" role="tabpanel">
         <p class="settings-intro">
-          Domyślne nastawy gwarantują pełny sukces misji. Zmiana poza bezpieczne widełki wywołuje fizyczne scenariusze awaryjne widoczne bezpośrednio w scenie 3D.
+          Suwaki sterują bezpośrednio równaniami fizyki Newtona. Domyślne nastawy zapewniają pełny sukces (złapanie boostera, lądowanie na Marsie i złapanie Starshipa w Boca Chica).
         </p>
 
         <!-- Slider 1: Thrust -->
@@ -190,7 +238,7 @@
           </div>
           <input type="range" id="slider-thrust" min="50" max="150" step="1" value="100" />
           <div class="slider-hint" id="hint-thrust">
-            Nominalnie 100%. Poniżej 65%: brak ciągu i paliwa na EDL / powrót (marsjański złom).
+            Nominalnie 100%. Poniżej 65%: utrata Boostera RTLS oraz rozbicie Starshipa przy Mars EDL (marsjański złom).
           </div>
         </div>
 
@@ -202,7 +250,7 @@
           </div>
           <input type="range" id="slider-cargo" min="0" max="150" step="1" value="100" />
           <div class="slider-hint" id="hint-cargo">
-            Cel Muska: 100 t. Zbyt duża masa (&gt;125 t) = deficyt paliwa na manewr powrotny TEI.
+            Cel Muska: 100 t. Zbyt duża masa (&gt;125 t) = wyczerpanie paliwa ISRU przy starcie z Marsa (Dry Orbit).
           </div>
         </div>
 
@@ -214,7 +262,7 @@
           </div>
           <input type="range" id="slider-isru" min="50" max="200" step="1" value="100" />
           <div class="slider-hint" id="hint-isru">
-            Poniżej 75%: niedobór CH₄/LOX przed oknem powrotnym → opóźnienie o +26 mies.
+            Poniżej 75%: niedobór CH₄/LOX przed oknem powrotnym → opóźnienie o +26 mies. (+780 dni).
           </div>
         </div>
 
@@ -226,7 +274,7 @@
           </div>
           <input type="range" id="slider-angle" min="-22" max="-6" step="0.5" value="-12.5" />
           <div class="slider-hint" id="hint-angle">
-            Optymalnie -12.5°. Poniżej -16.5° (za stromo) = spalenie; powyżej -9.0° (za płytko) = odbicie od atmosfery.
+            Optymalnie -12.5°. Poniżej -16.5° = spalenie i odłamki w atmosferze; powyżej -9.0° = odbicie (skip-out).
           </div>
         </div>
 
@@ -240,22 +288,22 @@
       <section class="tab-panel" id="panel-arch" role="tabpanel">
         <ul class="spec-facts-list">
           <li>
-            <strong>Starship + Super Heavy:</strong> ~120 m wysokości, stal nierdzewna 304L, <strong>33× silniki Raptor</strong> w pierwszym stopniu i 6× Raptor w statku, cel: <strong>100+ t cargo</strong> na powierzchnię Marsa.
+            <strong>Starship + Super Heavy:</strong> ~121 m wysokości (71 m booster + 50 m statek), stal 304L, <strong>33× silniki Raptor 3</strong> w I stopniu (92 MN ciągu na starcie) i 6× Raptor w II stopniu, cel: <strong>100+ t cargo</strong> na Marsa.
           </li>
           <li>
-            <strong>Tankowanie orbitalne (LEO):</strong> pełne dotankowanie Starshipa na orbicie Ziemi przez dedykowane tankery umożliwia zabranie 100 t ładunku aż na powierzchnię Czerwonej Planety.
+            <strong>Odzysk Mechazilla Chopsticks:</strong> Super Heavy wykonuje manewr <em>boostback</em>, opada na tytanowych kratownicach <em>grid fins</em> i zostaje złapany przez ramiona wieży na Starbase (oraz Starship po powrocie z Marsa!).
           </li>
           <li>
-            <strong>Okno synodyczne:</strong> układ Ziemia–Mars ustawia się do transferu Hohmanna średnio co <strong>~25,6 miesiąca (~780 dni)</strong>.
+            <strong>Tankowanie orbitalne (LEO):</strong> dotankowanie w niskiej orbicie (200 km) przez 5 lotów tankera przywraca pełne Δv dla 100 t ładunku na powierzchnię Marsa.
           </li>
           <li>
-            <strong>Przelot międzyplanetarny:</strong> transfer trwa <strong>~6 miesięcy (~180 dni)</strong> w jedną stronę z wejściem atmosferycznym ~7,5 km/s i hamowaniem <em>belly-flop</em> (osłona termiczna pochłania &gt;99% energii kinetycznej).
+            <strong>Okno synodyczne &amp; Cruise:</strong> okno Ziemia–Mars co <strong>~25,6 mies. (~780 dni)</strong>, transfer Hohmanna trwa <strong>~6 mies. (~180 dni)</strong> w jedną stronę.
           </li>
           <li>
-            <strong>ISRU (reakcja Sabatiera):</strong> z marsjańskiego $\text{CO}_2$ i podpowierzchniowego lodu $\text{H}_2\text{O}$ powstaje ciekły metan ($\text{CH}_4$) oraz ciekły tlen ($\text{LOX}$) — powrót bez wożenia paliwa z Ziemi.
+            <strong>ISRU (Sabatier):</strong> z marsjańskiego CO₂ i lodu H₂O powstają CH₄ + LOX — powrót na Ziemię bez wożenia paliwa z Ziemi.
           </li>
           <li>
-            <strong>Cel kolonizacyjny:</strong> docelowa flota <strong>1000 statków Starship</strong> startujących w każdym oknie synodycznym, by zbudować samowystarczalne miasto dla <strong>1 000 000 ludzi</strong>.
+            <strong>Cel kolonizacyjny:</strong> flota <strong>1000 statków Starship</strong> startujących w każdym oknie synodycznym — samowystarczalne miasto dla <strong>1 000 000 ludzi</strong>.
           </li>
         </ul>
       </section>
@@ -270,6 +318,7 @@
           </button>
           <div class="clock-readout">
             <span class="clock-met mono" id="dock-clock">D+000 · 00:00</span>
+            <span class="clock-sub mono" id="dock-tclock">T−00:00:03</span>
             <span class="clock-warp-badge mono" id="dock-warp-label">WARP 1×</span>
           </div>
         </div>
@@ -297,7 +346,7 @@
         />
         <div class="phase-steps" role="group" aria-label="Skok do fazy misji">
           <button type="button" class="phase-step active" data-phase="0">
-            <span class="step-num">1</span><span class="step-txt">LEO &amp; Tank</span>
+            <span class="step-num">1</span><span class="step-txt">Starbase/LEO</span>
           </button>
           <button type="button" class="phase-step" data-phase="1">
             <span class="step-num">2</span><span class="step-txt">TMI</span>
@@ -312,7 +361,7 @@
             <span class="step-num">5</span><span class="step-txt">ISRU</span>
           </button>
           <button type="button" class="phase-step" data-phase="5">
-            <span class="step-num">6</span><span class="step-txt">Powrót</span>
+            <span class="step-num">6</span><span class="step-txt">Powrót/Catch</span>
           </button>
         </div>
       </div>

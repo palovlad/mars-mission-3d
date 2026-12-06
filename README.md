@@ -1,6 +1,8 @@
-# 🚀 MARS MISSION 3D — Starship Architecture (PL / EN)
+# 🚀 MARS MISSION 3D v2.0 — Full-Scale Starship Architecture (PL / EN)
 
-Interaktywna, statyczna wizualizacja **3D WebGL2** załogowej misji na Marsa według architektury SpaceX / Elona Muska (**Starship + Super Heavy, tankowanie orbitalne w LEO, Trans-Mars Injection, transfer Hohmanna, wejście w atmosferę Marsa *belly-flop* + lądowanie *flip-and-burn*, produkcja paliwa Sabatiera ISRU oraz powrót na Ziemię**).
+Pełnoskalowa (`1 jednostka = 1 metr`, `logarithmicDepthBuffer: true`), napędzana fizyką Newtona wizualizacja **3D WebGL2** całej wyprawy załogowej na Marsa — **od zapłonu `T-3 s` na stanowisku Starbase Boca Chica i złapania boostera Super Heavy przez ramiona wieży Mechazilla, przez tankowanie orbitalne w LEO, TMI, transfer Hohmanna, aerodynamiczny *belly-flop* i bazę ISRU na Marsie, aż po start z Marsa, powrotne wejście w atmosferę Ziemi i złapanie Starshipa w wieży Starbase**.
+
+Architektura fizyki startu, atmosfery wzorcowej, shaderów GLSL nieba/globów oraz systemu cząsteczek została oparta na silniku symulatora [`palovlad/studious-doodle`](https://palovlad.github.io/studious-doodle/) i rozbudowana na cały cykl misji Ziemia–Mars–Ziemia.
 
 🔗 **Live Demo (GitHub Pages):** https://palovlad.github.io/mars-mission-3d/
 
@@ -8,52 +10,27 @@ Interaktywna, statyczna wizualizacja **3D WebGL2** załogowej misji na Marsa wed
 
 ## 🇵🇱 Opis projektu (PL)
 
-### Kluczowe funkcje
-- **Prawdziwe 3D (Three.js / WebGL2):** proceduralne tekstury Ziemi (kontynenty, oceany, czapy polarne, chmury, atmosfera Rayleigha) i Marsa (rdzawy regolit, obszary bazaltowe, mapa wypukłości, baza ISRU w Arcadia Planitia) generowane całkowicie w kodzie — **zero zewnętrznych assetów, kluczy API ani CDN-ów**.
-- **Zestaw Starship (~620 trójkątów):** stalowy kadłub 304L, płytki osłony termicznej, ruchome flapy aerodynamiczne, pierwszy stopień **Super Heavy (33× Raptor)** z kratownicami (*grid fins*) oraz dokujący na orbicie **Orbital Tanker**.
-- **6 faz misji ze scrubberem osi czasu:**
-  1. `Launch & Orbital Refueling` — start z Ziemi, separacja boostera i dotankowanie CH₄/LOX w LEO.
-  2. `Trans-Mars Injection (TMI)` — manewr ucieczkowy ($\Delta v \approx 3{,}6\text{ km/s}$).
-  3. `Interplanetary Cruise` — ~6 miesięcy przelotu po elipsie Hohmanna (z opcjonalną rotacją *Spin Gravity*).
-  4. `Mars Capture & EDL` — wejście przy 7,5 km/s, hamowanie brzuchem (*belly-flop*) i pionowe przyziemienie *flip-and-burn*.
-  5. `Surface Ops + Sabatier ISRU` — synteza metanu i ciekłego tlenu ($\text{CO}_2 + 4\text{H}_2 \rightarrow \text{CH}_4 + 2\text{H}_2\text{O}$) na powierzchni Marsa.
-  6. `Return & Earth Landing` — start z Marsa, przelot powrotny i lądowanie w Starbase.
-- **Logarytmiczny TIME WARP:** `PAUZA · 1× · 10× · 100× · 1 000× · 10 000×` (6-miesięczny przelot *Cruise* trwa ~30 s przy `10 000×`), zegar misji `D+NNN · hh:mm` oraz automatyczny reset do `1×` przy fazach dokowania i lądowania.
-- **Fizyczne ustawienia i scenariusze awarii widoczne w 3D:**
-  - `Siła ciągu < 65%` → katastrofa podczas *flip-and-burn* i dymiący wrak w kraterze na Marsie.
-  - `Kąt wejścia < -16.5°` (zbyt stromo) → spalenie i dezintegracja w atmosferze Marsa.
-  - `Kąt wejścia > -9.0°` (zbyt płytko) → odbicie od atmosfery (*skip-out*) w przestrzeń heliocentryczną.
-  - `Masa cargo > 125 t` → wyczerpanie paliwa przy ucieczce z Marsa i bezwładny dryf na orbicie.
-  - `Tempo ISRU < 75%` → utrata okna powrotnego i przymusowe opóźnienie o pełną synodykę (`+25,6 mies. / +780 dni`).
-  - Przycisk **`↺ RESET DO MISJI SUKCESU`** natychmiast przywraca bezpieczne parametry nominalne.
-- **Mobile-first (Android Chrome):** gesty *drag-rotate*, *pinch-zoom*, *double-tap* (reset widoku kamery), dolny pasek pod kciuk, wysuwany drawer ustawień z przyciskami `≥ 44 px` oraz adaptacyjny strażnik wydajności (`QualityGovernor` z automatyczną degradacją detali przy spadku FPS).
-
-### Uruchomienie lokalne
-```bash
-npm install
-npm run dev
-```
-
-Budowanie paczki statycznej i test przez lokalny serwer HTTP (zgodnie ze specyfikacją):
-```bash
-npm run build
-python3 -m http.server 8080 --directory dist
-```
-
-### Publikacja na GitHub Pages (również z telefonu z Androidem)
-1. W przeglądarce mobilnej Chrome otwórz `https://github.com/<user>/<repo>/settings/pages` i w **Build and deployment → Source** wybierz **`GitHub Actions`**.
-2. Każdy `git push` na gałąź `main` (lub kliknięcie **Run workflow** w zakładce **Actions** oficjalnej aplikacji **GitHub na Androida**) uruchamia `.github/workflows/deploy.yml` i publikuje katalog `dist/`.
+### Kluczowe funkcje v2.0
+- **Prawdziwa skala metryczna 1:1 & Floating Origin (`Float64`):**
+  - Rzeczywiste promienie i grawitacja Ziemi ($R_{\oplus} = 6\,371\text{ km}$) oraz Marsa ($R_{\Mars} = 3\,389{,}5\text{ km}$), zestaw **Starship + Super Heavy (`121 m` wysokości, `Ø 9 m`)**, pełnowymiarowe kosmodromy **Starbase Boca Chica** (OLM, 146 m wieża **Mechazilla** z ruchomymi ramionami **Chopsticks**, wieża wodna *deluge*, farma kriogeniczna) oraz **Baza Arcadia Planitia ISRU** na Marsie.
+  - Zero zewnętrznych tekstur, plików audio czy CDN-ów — 100% proceduralnych shaderów GLSL (`SKY_FRAG`, `ATMO_FRAG`, `PLANET_FRAG`, `FRAG_FIRE`, `FRAG_SMOKE`) i tekstur `CanvasTexture`.
+- **Pełny cykl 6 faz misji oparty na całkowaniu Newtona (`TrajectoryTape`):**
+  1. `Starbase Launch, Super Heavy Catch & LEO` — zapłon `T-3 s` 33× Raptor, para wodna *deluge*, *pitch-over*, *Max-Q*, *Hot-Staging* (~68 km), **równoległy powrót Boostera RTLS do ramion Chopsticks** oraz dokowanie 5× tankera na orbicie `200 km` LEO.
+  2. `Trans-Mars Injection (TMI)` — zapłon 6× Raptor w perygeum LEO ($\Delta v \approx 3{,}62\text{ km/s}$) i ucieczka hiperboliczna.
+  3. `Interplanetary Cruise` — 180-dniowy transfer po elipsie Hohmanna (zbliżenie 1:1 ze *Spin Gravity* lub mapa **Układ**).
+  4. `Mars Entry, Belly-Flop & Landing` — wejście `7,5 km/s` na `125 km` w atmosferze $\text{CO}_2$ Marsa, hamowanie brzuchem `70°` z plazmą *bow-shock*, ponaddźwiękowy *Flip-and-Burn* i przyziemienie na 6 nogach przy bazie Arcadia.
+  5. `Surface Ops + Sabatier ISRU` — produkcja paliwa $\text{CH}_4/\text{LOX}$ z $\text{CO}_2$ i lodu $\text{H}_2\text{O}$ + odliczanie do okna powrotnego.
+  6. `Mars Ascent, Return Cruise & Starbase Catch` — start z Marsa ($\Delta v \approx 5{,}8\text{ km/s}$), 180-dniowy lot powrotny, wejście `11,0 km/s` w atmosferę Ziemi, *belly-flop* nad Boca Chica i **złapanie Starshipa przez ramiona wieży Starbase**.
+- **Webcast Telemetria + 5 trybów kamery + Fizyczne Fail States 3D:**
+  - Kamery: `Statek` · `Booster` (śledzi Super Heavy aż po złapanie w Chopsticks) · `Wieża` · `Układ` · `Swobodna`.
+  - Suwaki (`Siła ciągu`, `Masa cargo`, `Tempo ISRU`, `Kąt wejścia`) bezpośrednio zmieniają całkowaną trajektorię i wywołują fizyczne scenariusze awarii w 3D (utrata Boostera w Zatoce, spalenie TPS z odłamkami `Debris`, odbicie *skip-out* od atmosfery Marsa, krater wraku na Marsie, dryf bez paliwa na orbicie Marsa, opóźnienie okna o `+26 mies.`) + przycisk **`↺ RESET DO MISJI SUKCESU`**.
+- **Mobile Pass (Android Chrome):** wszystkie kontrolki dotykowe `≥ 44 px`, dolny dok pod kciuk, *drag-rotate*, *pinch-zoom*, *2× tap reset* oraz adaptacyjny strażnik `QualityGovernor` (`≥ 10 FPS`).
 
 ---
 
-## 🇬🇧 Project Overview (EN)
+## 🇬🇧 Overview (EN)
 
-**Mars Mission 3D** is a zero-backend, offline-capable **Three.js / WebGL2** interactive simulation of SpaceX's crewed Starship mission architecture to Mars.
-
-### Highlights
-- **100% Procedural Assets (< 250 KB gzipped, limit < 3 MB):** Equirectangular FBM procedural textures for Earth and Mars, procedural low-poly Starship + Super Heavy booster + Orbital Tanker, pooled real-time methalox/plasma/dust particle system, and optional muted-by-default Web Audio engine rumble synthesizer.
-- **Interactive Mission Physics:** Scrub across all 6 mission phases, accelerate time logarithmically from `PAUSE` up to `10,000×`, switch between `Ship`, `System`, and `Free` camera modes, and test real failure modes rendered directly in 3D (steep entry burn-up, shallow atmospheric skip-out, low-thrust Mars crash site, overweight return fuel exhaustion, and slow Sabatier ISRU `+26 month` synodic window slip).
-- **Mobile & Performance Engineered:** Built for Android Chrome portrait mode (`≥ 44 px` touch controls, thumb-zone timeline dock, collapsible telemetry/settings sheet) with an automatic FPS governor guaranteeing smooth WebGL2 rendering and resilient M7 fallback protection.
+**Mars Mission 3D v2.0** is a full-scale (`1 unit = 1 meter`, `logarithmicDepthBuffer: true`, `Float64` Floating Origin) Newtonian physics & GLSL WebGL2 simulation of the entire SpaceX Starship Mars round-trip mission — inspired by [`palovlad/studious-doodle`](https://palovlad.github.io/studious-doodle/).
 
 ### Local Build & Static Verification
 ```bash
@@ -62,7 +39,4 @@ npm run build
 python3 -m http.server 8080 --directory dist
 ```
 
----
-
-## License
 Released under the [MIT License](./LICENSE).

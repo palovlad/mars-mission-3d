@@ -1,8 +1,9 @@
 import * as THREE from 'three';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
+import { VEHICLE, clamp } from '../sim/constants.js';
 
 /**
- * CameraRig — manages `mission`, `system`, and `free` camera modes.
+ * CameraRig — 5 camera modes (`mission`, `booster`, `pad`, `system`, `free`) + Float64 Floating Origin.
  * Native multi-touch support for Android Chrome (drag-rotate, pinch-zoom, double-tap reset).
  */
 export class CameraRig {
@@ -11,122 +12,142 @@ export class CameraRig {
     this.canvas = canvas;
     this.onModeChange = onModeChange;
 
-    this.mode = 'mission'; // 'mission' | 'system' | 'free'
+    this.mode = 'mission'; // 'mission' | 'booster' | 'pad' | 'system' | 'free'
     this.lastPhaseIdx = -1;
+    this.lastRegime = '';
 
     this.controls = new OrbitControls(camera, canvas);
     this.controls.enableDamping = true;
     this.controls.dampingFactor = 0.08;
     this.controls.rotateSpeed = 0.78;
-    this.controls.zoomSpeed = 0.95;
-    this.controls.panSpeed = 0.75;
-    this.controls.minDistance = 0.9;
-    this.controls.maxDistance = 260;
+    this.controls.zoomSpeed = 1.15;
+    this.controls.panSpeed = 0.8;
+    this.controls.minDistance = 12;
+    this.controls.maxDistance = 3.5e7;
 
-    // Explicit mobile touch gestures (M6 / Phase 5: no mouse simulation!)
     this.controls.touches = {
       ONE: THREE.TOUCH.ROTATE,
       TWO: THREE.TOUCH.DOLLY_PAN
     };
 
-    this.desiredTarget = new THREE.Vector3();
-    this.prevTrackPos = new THREE.Vector3();
-    this.hasPrevTrack = false;
-
+    this.prevCenterOffset = new THREE.Vector3();
+    this.hasSnap = false;
     this.bindDoubleTapReset();
   }
 
   bindDoubleTapReset() {
     let lastTapTime = 0;
-    let lastTapX = 0;
-    let lastTapY = 0;
+    let lastX = 0;
+    let lastY = 0;
 
     this.canvas.addEventListener(
       'pointerup',
       (e) => {
         const now = performance.now();
-        const dx = e.clientX - lastTapX;
-        const dy = e.clientY - lastTapY;
+        const dx = e.clientX - lastX;
+        const dy = e.clientY - lastY;
         if (now - lastTapTime < 320 && dx * dx + dy * dy < 36 * 36) {
-          this.resetViewForCurrentMode();
+          this.hasSnap = false;
           lastTapTime = 0;
         } else {
           lastTapTime = now;
-          lastTapX = e.clientX;
-          lastTapY = e.clientY;
+          lastX = e.clientX;
+          lastY = e.clientY;
         }
       },
       { passive: true }
     );
   }
 
-  setMode(mode, snapshot, starship) {
+  /**
+   * Computes Float64 Floating Origin coordinates in the active planetary frame BEFORE rendering.
+   */
+  getFocusSimPos(snapshot) {
+    if (snapshot.regime === 'helio' || this.mode === 'system') {
+      return { x: 0, y: 0 };
+    }
+    if (this.mode === 'pad') {
+      return { x: 0, y: snapshot.body.R + 65 };
+    }
+    if (this.mode === 'booster' && snapshot.phase.index === 0) {
+      return { x: snapshot.booster.x, y: snapshot.booster.y };
+    }
+    // mission / free focus on Starship
+    let sx = snapshot.ship.x;
+    let sy = snapshot.ship.y;
+    if (snapshot.booster.attached) {
+      sx += Math.cos(snapshot.ship.pitch) * VEHICLE.superHeavy.height;
+      sy += Math.sin(snapshot.ship.pitch) * VEHICLE.superHeavy.height;
+    }
+    return { x: sx, y: sy };
+  }
+
+  setMode(mode, snapshot) {
     this.mode = mode;
-    this.hasPrevTrack = false;
-
-    if (mode === 'system') {
-      this.controls.target.set(0, 0, 0);
-      this.camera.position.set(0, 108, 92);
-    } else if (mode === 'free') {
-      if (starship) {
-        this.controls.target.copy(starship.shipWorldPos);
-        this.camera.position.copy(starship.shipWorldPos).add(new THREE.Vector3(6, 5, 9));
-      }
-    } else if (mode === 'mission' && snapshot && starship) {
-      this.snapMissionCamera(snapshot.phase.index, starship.shipWorldPos);
-    }
-
-    this.controls.update();
+    this.hasSnap = false;
     if (this.onModeChange) this.onModeChange(mode);
-  }
-
-  snapMissionCamera(phaseIndex, shipPos) {
-    this.controls.target.copy(shipPos);
-    // Tailored framing per phase while keeping touch orbit active around Starship!
-    const offsets = [
-      new THREE.Vector3(2.1, 1.15, 2.7), // Phase 0: LEO & Tanker closeup
-      new THREE.Vector3(2.5, 1.3, 3.1),  // Phase 1: TMI burn
-      new THREE.Vector3(3.4, 2.2, 4.6),  // Phase 2: Cruise + Solar backdrop
-      new THREE.Vector3(1.9, 0.95, 2.3), // Phase 3: Mars EDL belly-flop closeup
-      new THREE.Vector3(1.5, 0.85, 1.8), // Phase 4: Mars Arcadia ISRU base closeup
-      new THREE.Vector3(2.4, 1.35, 2.9)  // Phase 5: Return & Earth landing
-    ];
-    const off = offsets[phaseIndex] || offsets[0];
-    // Slightly pull back on narrow portrait mobile screens so ship + HUD fit comfortably
-    const mobileMult = window.innerWidth < 768 ? 1.28 : 1.0;
-    this.camera.position.copy(shipPos).addScaledVector(off, mobileMult);
-    this.prevTrackPos.copy(shipPos);
-    this.hasPrevTrack = true;
-  }
-
-  resetViewForCurrentMode() {
-    if (this.mode === 'system') {
-      this.controls.target.set(0, 0, 0);
-      this.camera.position.set(0, 108, 92);
-    } else {
-      this.snapMissionCamera(Math.max(0, this.lastPhaseIdx), this.prevTrackPos);
+    if (snapshot) {
+      this.snapCamera(snapshot);
     }
+  }
+
+  snapCamera(snapshot) {
+    this.hasSnap = true;
+    const isMobile = window.innerWidth < 768;
+    const mob = isMobile ? 1.32 : 1.0;
+
+    if (this.mode === 'system') {
+      this.controls.minDistance = 1200;
+      this.controls.maxDistance = 32000;
+      this.controls.target.set(0, 0, 0);
+      this.camera.position.set(0, 10800 * mob, 9600 * mob);
+    } else if (this.mode === 'pad') {
+      this.controls.minDistance = 20;
+      this.controls.maxDistance = 50000;
+      this.controls.target.set(0, 0, 0);
+      this.camera.position.set(210 * mob, 48, 240 * mob);
+    } else if (this.mode === 'booster') {
+      this.controls.minDistance = 14;
+      this.controls.maxDistance = 1.5e7;
+      this.controls.target.set(0, 35, 0);
+      this.camera.position.set(115 * mob, 55, 130 * mob);
+    } else {
+      // 'mission' or 'free'
+      this.controls.minDistance = 14;
+      this.controls.maxDistance = 2.5e7;
+      if (snapshot.regime === 'helio') {
+        this.controls.target.set(0, 0, 0);
+        this.camera.position.set(85 * mob, 36, 95 * mob);
+      } else if (snapshot.phase.index === 0 && snapshot.ship.alt < 120) {
+        // Starbase pad hero shot framing full 121m stack + Mechazilla tower!
+        this.controls.target.set(-6, -16, 0);
+        this.camera.position.set(145 * mob, 22, 165 * mob);
+      } else if (snapshot.tanker && snapshot.tanker.active) {
+        this.controls.target.set(0, 0, 0);
+        this.camera.position.set(95 * mob, 42, 125 * mob);
+      } else {
+        this.controls.target.set(0, 18, 0);
+        this.camera.position.set(115 * mob, 45, 135 * mob);
+      }
+    }
+
     this.controls.update();
   }
 
-  update(snapshot, starship) {
-    const phaseIdx = snapshot.phase.index;
-    const shipPos = starship.shipWorldPos;
+  update(snapshot) {
+    const pIdx = snapshot.phase.index;
+    const reg = snapshot.regime;
 
-    if (this.mode === 'mission') {
-      if (!this.hasPrevTrack || phaseIdx !== this.lastPhaseIdx) {
-        this.snapMissionCamera(phaseIdx, shipPos);
-        this.lastPhaseIdx = phaseIdx;
-      } else {
-        // Translate both camera and OrbitControls target by Starship's delta so user drag-rotate/pinch-zoom is preserved!
-        const delta = shipPos.clone().sub(this.prevTrackPos);
-        this.camera.position.add(delta);
-        this.controls.target.add(delta);
-        this.prevTrackPos.copy(shipPos);
-      }
-    } else {
-      this.lastPhaseIdx = phaseIdx;
-      this.prevTrackPos.copy(shipPos);
+    if (!this.hasSnap || (this.mode === 'mission' && (pIdx !== this.lastPhaseIdx || reg !== this.lastRegime))) {
+      this.lastPhaseIdx = pIdx;
+      this.lastRegime = reg;
+      this.snapCamera(snapshot);
+      return;
+    }
+
+    // Subtle zoom pull-back during liftoff clearance on pad so tower & deluge stay framed
+    if (this.mode === 'mission' && pIdx === 0 && snapshot.ship.alt < 25) {
+      this.controls.target.set(-6, clamp(-16 + snapshot.ship.alt * 0.6, -16, 15), 0);
     }
 
     this.controls.update();

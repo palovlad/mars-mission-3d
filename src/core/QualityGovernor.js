@@ -1,6 +1,5 @@
 /**
- * QualityGovernor — enforces M2 (>= 10 FPS floor) and Faza 5 mobile auto-degradation.
- * Monitors rolling frame times, updates the HUD FPS counter, and adjusts renderer/effect tiers.
+ * QualityGovernor — enforces M2 (>= 10 FPS floor) and Phase 5 mobile auto-degradation.
  */
 export class QualityGovernor {
   constructor(renderer, onTierChange) {
@@ -10,7 +9,6 @@ export class QualityGovernor {
     const gl = renderer.getContext();
     this.isWebGL2 = typeof WebGL2RenderingContext !== 'undefined' && gl instanceof WebGL2RenderingContext;
 
-    // Tiers: 2 = HIGH, 1 = MEDIUM, 0 = LOW (AUTO-DEGRADED)
     this.tier = window.innerWidth < 768 ? 1 : 2;
     this.degradedByFps = false;
 
@@ -18,7 +16,7 @@ export class QualityGovernor {
     this.frameCount = 0;
     this.accumTime = 0;
     this.lowFpsStreak = 0;
-    this.warmupSeconds = 1.5;
+    this.warmupSeconds = 1.8;
     this.elapsedTotal = 0;
 
     this.elFps = document.getElementById('fps-value');
@@ -47,7 +45,6 @@ export class QualityGovernor {
   }
 
   tick(dtSeconds) {
-    // Ignore tab-switch spikes > 0.5s
     if (dtSeconds <= 0 || dtSeconds > 0.5) return;
 
     this.elapsedTotal += dtSeconds;
@@ -60,7 +57,6 @@ export class QualityGovernor {
       this.frameCount = 0;
       this.accumTime = 0;
 
-      // Auto-degrade before or at the 10 FPS hard floor
       if (this.elapsedTotal > this.warmupSeconds) {
         if (this.fps < 13 && this.tier > 0) {
           this.lowFpsStreak += 1;

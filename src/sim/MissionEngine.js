@@ -1,72 +1,214 @@
-import { DEFAULT_SETTINGS, LAUNCH_WINDOWS, evaluateMissionSettings } from './FailureEvaluator.js';
+import {
+  DEFAULT_SETTINGS,
+  LAUNCH_WINDOWS,
+  EARTH,
+  MARS,
+  VEHICLE,
+  clamp,
+  wrapAngle
+} from './constants.js';
+import { buildAscentAndBoosterTape } from './AscentBoosterSim.js';
+import {
+  buildTmiTape,
+  buildMarsEdlTape,
+  buildMarsAscentTape,
+  buildEarthReturnTape
+} from './MarsEdlAndReturnSim.js';
+import { evaluateMissionSettings } from './FailureEvaluator.js';
+
+export const ALLOWED_WARPS = [0, 1, 10, 100, 1000, 10000];
 
 export const PHASES = [
   {
     index: 0,
     uStart: 0.0,
-    uEnd: 0.16,
+    uEnd: 0.22,
     safeLandingReset: true,
-    shortLabel: 'START & TANKOWANIE LEO',
-    title: 'Launch & Orbital Refueling',
-    desc: 'Start zestawu Super Heavy (33× Raptor) z Ziemi, separacja boostera oraz dokowanie tankera na niskiej orbicie (LEO) w celu napełnienia zbiorników CH₄/LOX.'
+    shortLabel: 'STARBASE LAUNCH, CATCH & LEO',
+    title: 'Launch, Super Heavy Catch & Orbital Refueling',
+    desc: 'Zapłon 33× Raptor w Boca Chica, Max-Q, Hot-Staging (~68 km), równoległy powrót boostera Super Heavy do ramion Chopsticks oraz dokowanie 5× tankera w LEO.'
   },
   {
     index: 1,
-    uStart: 0.16,
-    uEnd: 0.25,
+    uStart: 0.22,
+    uEnd: 0.30,
     safeLandingReset: false,
     shortLabel: 'TRANS-MARS INJECTION',
     title: 'Trans-Mars Injection (TMI)',
-    desc: 'Zapłon 6 silników Raptor na orbicie okołoziemskiej (Δv ≈ 3.6 km/s). Starship wchodzi na eliptyczną trajektorię transferową Hohmanna w stronę Marsa.'
+    desc: 'Zapłon 6× Raptor w perygeum orbity LEO (Δv ≈ 3,62 km/s) — wejście na hiperboliczną trajektorię ucieczki ku elipsie Hohmanna.'
   },
   {
     index: 2,
-    uStart: 0.25,
+    uStart: 0.30,
     uEnd: 0.50,
     safeLandingReset: false,
     shortLabel: 'CRUISE (TRANSFER HOHMANNA)',
     title: 'Interplanetary Cruise (6 mies.)',
-    desc: 'Półroczny przelot międzyplanetarny w ciszy kosmosu po elipsie Hohmanna. Opcjonalny powolny obrót statku wytwarza mikrograwitację odśrodkową.'
+    desc: '180-dniowy przelot po elipsie Hohmanna. Zbliżenie 1:1 na statek (Spin Gravity) lub widok całego Układu Słonecznego.'
   },
   {
     index: 3,
     uStart: 0.50,
-    uEnd: 0.65,
+    uEnd: 0.66,
     safeLandingReset: true,
-    shortLabel: 'MARS CAPTURE & EDL',
+    shortLabel: 'MARS ENTRY, BELLY-FLOP & EDL',
     title: 'Mars Atmospheric Entry, Belly-Flop & Landing',
-    desc: 'Wejście w atmosferę Marsa przy 7.5 km/s, hamowanie aerodynamiczne brzuchem (belly-flop 70°) i pionowy manewr flip-and-burn na silnikach Raptor.'
+    desc: 'Wejście 7,5 km/s na wysokości 125 km, hamowanie aerodynamiczne brzuchem (70° belly-flop + plazma), manewr flip-and-burn i przyziemienie w Arcadia Planitia.'
   },
   {
     index: 4,
-    uStart: 0.65,
-    uEnd: 0.83,
+    uStart: 0.66,
+    uEnd: 0.80,
     safeLandingReset: false,
     shortLabel: 'SURFACE OPS + SABATIER ISRU',
     title: 'Surface Operations & Sabatier ISRU',
-    desc: 'Operacje na powierzchni Marsa: reaktor Sabatiera (CO₂ + 4H₂ → CH₄ + 2H₂O) oraz elektroliza produkują metan i ciekły tlen na lot powrotny.'
+    desc: 'Produkcja paliwa powrotnego na Marsie (CO₂ + 4H₂ → CH₄ + 2H₂O) w bazie Arcadia Planitia i odliczanie do kolejnego okna synodycznego.'
   },
   {
     index: 5,
-    uStart: 0.83,
+    uStart: 0.80,
     uEnd: 1.0,
     safeLandingReset: true,
-    shortLabel: 'POWRÓT & LĄDOWANIE NA ZIEMI',
-    title: 'Mars Ascent, Return Cruise & Earth Landing',
-    desc: 'Start z powierzchni Marsa na paliwie z ISRU, okno powrotne do Ziemi, wejście w atmosferę ziemską i precyzyjne lądowanie propulsywne.'
+    shortLabel: 'START Z MARSA & STARBASE CATCH',
+    title: 'Mars Ascent, Return Cruise & Starbase Catch',
+    desc: 'Start z Marsa (TEI ~5,8 km/s), 180-dniowy powrót, wejście w atmosferę Ziemi (11 km/s), belly-flop nad Boca Chica i złapanie Starshipa przez Mechazillę.'
   }
 ];
 
-export const ALLOWED_WARPS = [0, 1, 10, 100, 1000, 10000];
+function lerp(a, b, t) {
+  return a + (b - a) * t;
+}
+
+function sampleTape(tape, tQuery) {
+  const frames = tape.keyframes;
+  if (!frames || frames.length === 0) return null;
+  if (tQuery <= frames[0].t) return frames[0];
+  const last = frames[frames.length - 1];
+  if (tQuery >= last.t) return last;
+
+  // Binary search keyframe bracket
+  let lo = 0;
+  let hi = frames.length - 1;
+  while (hi - lo > 1) {
+    const mid = (lo + hi) >> 1;
+    if (frames[mid].t <= tQuery) lo = mid;
+    else hi = mid;
+  }
+
+  const f0 = frames[lo];
+  const f1 = frames[hi];
+  const span = f1.t - f0.t;
+  const alpha = span > 1e-6 ? (tQuery - f0.t) / span : 0;
+
+  const lerpShip = (a, b) => ({
+    x: lerp(a.x, b.x, alpha),
+    y: lerp(a.y, b.y, alpha),
+    vx: lerp(a.vx, b.vx, alpha),
+    vy: lerp(a.vy, b.vy, alpha),
+    pitch: a.pitch + wrapAngle(b.pitch - a.pitch) * alpha,
+    alt: lerp(a.alt, b.alt, alpha),
+    speed: lerp(a.speed, b.speed, alpha),
+    vr: lerp(a.vr, b.vr, alpha),
+    vt: lerp(a.vt, b.vt, alpha),
+    mach: lerp(a.mach, b.mach, alpha),
+    q: lerp(a.q, b.q, alpha),
+    gForce: lerp(a.gForce, b.gForce, alpha),
+    apo: Number.isFinite(a.apo) && Number.isFinite(b.apo) ? lerp(a.apo, b.apo, alpha) : b.apo,
+    peri: lerp(a.peri, b.peri, alpha),
+    downrange: lerp(a.downrange, b.downrange, alpha),
+    throttle: lerp(a.throttle, b.throttle, alpha),
+    enginesOn: alpha < 0.5 ? a.enginesOn : b.enginesOn,
+    activeEngines: alpha < 0.5 ? a.activeEngines : b.activeEngines,
+    fuelKg: lerp(a.fuelKg, b.fuelKg, alpha),
+    fuelPct: lerp(a.fuelPct, b.fuelPct, alpha),
+    deltaV: lerp(a.deltaV || 0, b.deltaV || 0, alpha),
+    bellyFlop: alpha < 0.5 ? a.bellyFlop : b.bellyFlop,
+    flapAngle: lerp(a.flapAngle || 0, b.flapAngle || 0, alpha),
+    legsDeployed: alpha < 0.5 ? a.legsDeployed : b.legsDeployed,
+    plasmaLevel: lerp(a.plasmaLevel || 0, b.plasmaLevel || 0, alpha),
+    dustLevel: lerp(a.dustLevel || 0, b.dustLevel || 0, alpha),
+    frostLevel: lerp(a.frostLevel || 0, b.frostLevel || 0, alpha),
+    wrecked: alpha < 0.5 ? a.wrecked : b.wrecked,
+    skipped: alpha < 0.5 ? a.skipped : b.skipped,
+    stranded: alpha < 0.5 ? a.stranded : b.stranded
+  });
+
+  const out = {
+    t: tQuery,
+    phase: alpha < 0.5 ? f0.phase : f1.phase,
+    mode: alpha < 0.5 ? f0.mode : f1.mode,
+    stage: alpha < 0.5 ? f0.stage : f1.stage,
+    chopsticksClosed: lerp(f0.chopsticksClosed || 0, f1.chopsticksClosed || 0, alpha),
+    ship: lerpShip(f0.ship, f1.ship)
+  };
+
+  if (f0.booster && f1.booster) {
+    out.booster = {
+      attached: alpha < 0.5 ? f0.booster.attached : f1.booster.attached,
+      phase: alpha < 0.5 ? f0.booster.phase : f1.booster.phase,
+      x: lerp(f0.booster.x, f1.booster.x, alpha),
+      y: lerp(f0.booster.y, f1.booster.y, alpha),
+      vx: lerp(f0.booster.vx, f1.booster.vx, alpha),
+      vy: lerp(f0.booster.vy, f1.booster.vy, alpha),
+      pitch: f0.booster.pitch + wrapAngle(f1.booster.pitch - f0.booster.pitch) * alpha,
+      alt: lerp(f0.booster.alt, f1.booster.alt, alpha),
+      speed: lerp(f0.booster.speed, f1.booster.speed, alpha),
+      engines: alpha < 0.5 ? f0.booster.engines : f1.booster.engines,
+      throttle: lerp(f0.booster.throttle, f1.booster.throttle, alpha),
+      gridFinsDeployed: alpha < 0.5 ? f0.booster.gridFinsDeployed : f1.booster.gridFinsDeployed,
+      fuelPct: lerp(f0.booster.fuelPct, f1.booster.fuelPct, alpha),
+      sepDist: lerp(f0.booster.sepDist, f1.booster.sepDist, alpha)
+    };
+  }
+
+  if (f0.tanker && f1.tanker) {
+    out.tanker = {
+      active: alpha < 0.5 ? f0.tanker.active : f1.tanker.active,
+      offsetM: lerp(f0.tanker.offsetM, f1.tanker.offsetM, alpha),
+      docked: alpha < 0.5 ? f0.tanker.docked : f1.tanker.docked,
+      tankerIdx: alpha < 0.5 ? f0.tanker.tankerIdx : f1.tanker.tankerIdx
+    };
+  }
+
+  return out;
+}
+
+function getLatestEvent(events, tNow) {
+  let latest = null;
+  for (let i = events.length - 1; i >= 0; i--) {
+    if (tNow >= events[i].t) {
+      latest = events[i];
+      break;
+    }
+  }
+  return latest;
+}
 
 export class MissionEngine {
   constructor() {
-    this.u = 0; // Normalized mission progress [0..1]
+    this.u = 0;
     this.warp = 1;
     this.lastNonZeroWarp = 1;
     this.settings = { ...DEFAULT_SETTINGS };
-    this.eval = evaluateMissionSettings(this.settings);
     this.onWarpAutoReset = null;
+
+    this.recomputeTapes();
+  }
+
+  recomputeTapes() {
+    this.ascentTape = buildAscentAndBoosterTape(this.settings);
+    this.tmiTape = buildTmiTape(this.settings, this.ascentTape.endShipState);
+    const tmiEndFuel =
+      this.tmiTape.keyframes[this.tmiTape.keyframes.length - 1].ship.fuelKg;
+    this.marsEdlTape = buildMarsEdlTape(this.settings, tmiEndFuel);
+    this.marsAscentTape = buildMarsAscentTape(this.settings);
+    this.earthReturnTape = buildEarthReturnTape(this.settings);
+
+    this.eval = evaluateMissionSettings(this.settings, {
+      boosterLost: this.ascentTape.boosterLost,
+      marsEdlFail: this.marsEdlTape.failResult,
+      marsAscentFail: this.marsAscentTape.failResult
+    });
   }
 
   resetToSuccess() {
@@ -75,25 +217,31 @@ export class MissionEngine {
       windowIndex: this.settings.windowIndex,
       spinGravity: this.settings.spinGravity
     };
-    this.eval = evaluateMissionSettings(this.settings);
+    this.recomputeTapes();
   }
 
   updateSetting(key, value) {
+    const prev = this.settings[key];
     this.settings[key] = value;
-    this.eval = evaluateMissionSettings(this.settings);
+    if (prev !== value && key !== 'spinGravity' && key !== 'windowIndex') {
+      this.recomputeTapes();
+    } else if (prev !== value) {
+      this.eval = evaluateMissionSettings(this.settings, {
+        boosterLost: this.ascentTape.boosterLost,
+        marsEdlFail: this.marsEdlTape.failResult,
+        marsAscentFail: this.marsAscentTape.failResult
+      });
+    }
   }
 
   setWarp(warpVal) {
     this.warp = warpVal;
-    if (warpVal > 0) {
-      this.lastNonZeroWarp = warpVal;
-    }
+    if (warpVal > 0) this.lastNonZeroWarp = warpVal;
   }
 
   togglePause() {
-    if (this.warp === 0) {
-      this.warp = this.lastNonZeroWarp || 1;
-    } else {
+    if (this.warp === 0) this.warp = this.lastNonZeroWarp || 1;
+    else {
       this.lastNonZeroWarp = this.warp;
       this.warp = 0;
     }
@@ -106,7 +254,7 @@ export class MissionEngine {
       const p = PHASES[i];
       if (clamped < p.uEnd || i === PHASES.length - 1) {
         const span = p.uEnd - p.uStart;
-        const localT = span > 0 ? Math.max(0, Math.min(1, (clamped - p.uStart) / span)) : 0;
+        const localT = span > 0 ? clamp((clamped - p.uStart) / span, 0, 1) : 0;
         return { phase: p, localT };
       }
     }
@@ -114,9 +262,8 @@ export class MissionEngine {
   }
 
   jumpToPhase(phaseIndex) {
-    const target = PHASES[Math.max(0, Math.min(PHASES.length - 1, phaseIndex))];
-    this.u = target.uStart + 0.001;
-    // Spec requirement: jumping to mission phase auto-resets warp to safe value (1x on landing/docking)
+    const target = PHASES[clamp(phaseIndex, 0, PHASES.length - 1)];
+    this.u = target.uStart + 0.0005;
     if (target.safeLandingReset && this.warp > 1) {
       this.setWarp(1);
       if (this.onWarpAutoReset) this.onWarpAutoReset(1);
@@ -125,10 +272,9 @@ export class MissionEngine {
 
   setNormalizedProgress(newU, isManualScrub = false) {
     const prevPhase = this.getPhaseInfo(this.u).phase.index;
-    this.u = Math.max(0, Math.min(1, newU));
-    const nextPhaseObj = this.getPhaseInfo(this.u).phase;
-
-    if (isManualScrub && nextPhaseObj.index !== prevPhase && nextPhaseObj.safeLandingReset && this.warp > 1) {
+    this.u = clamp(newU, 0, 1);
+    const nextPhase = this.getPhaseInfo(this.u).phase;
+    if (isManualScrub && nextPhase.index !== prevPhase && nextPhase.safeLandingReset && this.warp > 1) {
       this.setWarp(1);
       if (this.onWarpAutoReset) this.onWarpAutoReset(1);
     }
@@ -137,256 +283,370 @@ export class MissionEngine {
   step(realDt) {
     if (this.warp === 0 || this.u >= 1) return;
 
-    const prevInfo = this.getPhaseInfo(this.u);
-    const phaseIdx = prevInfo.phase.index;
-
-    /**
-     * Phase-calibrated progression rate so that:
-     * 1) In Cruise (u span = 0.25 = 6 months), warp 10,000x completes 6 months in ~30 seconds (du/dt = 0.25 / 30 = 0.008333/s),
-     *    matching spec requirement: `cruise = 6 mies. w ~30 s przy 10 000×`.
-     * 2) Log steps 1x..10000x give smooth responsive progression across both orbital wait phases and dynamic maneuvers.
-     */
+    const { phase, localT } = this.getPhaseInfo(this.u);
+    const phaseIdx = phase.index;
+    const span = phase.uEnd - phase.uStart;
     let duPerSec = 0;
-    if (phaseIdx === 2 || phaseIdx === 4) {
-      // Long multi-month phases (Cruise = 180d, Surface ISRU = 550d)
-      // Log-assisted scaling so 10,000x = 30s for Cruise, 1,000x = 60s, 100x = 120s, 10x = 240s, 1x = real-feel slow drift
-      const rateTable = {
-        1: 0.25 / 600,
-        10: 0.25 / 210,
-        100: 0.25 / 100,
-        1000: 0.25 / 52,
-        10000: 0.25 / 30
-      };
-      duPerSec = rateTable[this.warp] || (0.25 / 600) * this.warp;
+
+    if (phaseIdx === 0) {
+      // Phase 0: 0..0.15 = real-time launch/catch (-3..560s = 563s), 0.15..0.22 = LEO Tanker docking (180s scaled)
+      const launchSpanSec = this.ascentTape.tEnd - this.ascentTape.tStart;
+      // 1x = true 1:1 physical second! Higher warps accelerate gracefully
+      const warpMult = { 1: 1, 10: 10, 100: 32, 1000: 65, 10000: 110 }[this.warp] || 1;
+      duPerSec = (span / launchSpanSec) * warpMult;
+    } else if (phaseIdx === 1) {
+      const durSec = this.tmiTape.tEnd;
+      const warpMult = { 1: 1, 10: 10, 100: 25, 1000: 55, 10000: 95 }[this.warp] || 1;
+      duPerSec = (span / durSec) * warpMult;
+    } else if (phaseIdx === 2) {
+      // Cruise 6 months: 10,000x completes Phase 2 in ~30 seconds!
+      const cruiseSec = { 1: 520, 10: 180, 100: 90, 1000: 48, 10000: 30 }[this.warp] || 30;
+      duPerSec = span / cruiseSec;
+    } else if (phaseIdx === 3) {
+      const durSec = this.marsEdlTape.tEnd;
+      const warpMult = { 1: 1, 10: 10, 100: 24, 1000: 48, 10000: 80 }[this.warp] || 1;
+      duPerSec = (span / durSec) * warpMult;
+    } else if (phaseIdx === 4) {
+      const isruSec = { 1: 540, 10: 190, 100: 95, 1000: 50, 10000: 30 }[this.warp] || 30;
+      duPerSec = span / isruSec;
     } else {
-      // Dynamic maneuver phases (Launch/Refuel, TMI, Mars EDL, Return Landing)
-      // At 1x each maneuver takes ~22s of smooth real-time choreography
-      const span = prevInfo.phase.uEnd - prevInfo.phase.uStart;
-      const multTable = {
-        1: 1,
-        10: 2.5,
-        100: 5.0,
-        1000: 9.0,
-        10000: 14.0
-      };
-      duPerSec = (span / 22) * (multTable[this.warp] || 1);
+      // Phase 5: 0..0.32 Mars Ascent (360s), 0.32..0.64 Return Cruise, 0.64..1.0 Earth Catch (340s)
+      if (localT < 0.32 || localT > 0.64) {
+        const durSec = localT < 0.32 ? this.marsAscentTape.tEnd : this.earthReturnTape.tEnd;
+        const subSpan = localT < 0.32 ? span * 0.32 : span * 0.36;
+        const warpMult = { 1: 1, 10: 10, 100: 24, 1000: 48, 10000: 85 }[this.warp] || 1;
+        duPerSec = (subSpan / durSec) * warpMult;
+      } else {
+        const retSec = { 1: 420, 10: 140, 100: 68, 1000: 36, 10000: 20 }[this.warp] || 20;
+        duPerSec = (span * 0.32) / retSec;
+      }
     }
 
     this.u = Math.min(1, this.u + duPerSec * realDt);
 
-    // Auto-drop dangerous high warp (>1x) when entering Mars EDL or Return Landing
     const nextInfo = this.getPhaseInfo(this.u);
-    if (nextInfo.phase.index !== phaseIdx && nextInfo.phase.safeLandingReset && this.warp > 1) {
+    if (nextInfo.phase.index !== phaseIdx && nextPhaseAutoReset(nextInfo.phase, phaseIdx) && this.warp > 1) {
+      this.setWarp(1);
+      if (this.onWarpAutoReset) this.onWarpAutoReset(1);
+    }
+    // Also auto-reset when entering Earth Re-entry (localT crosses 0.64 inside Phase 5)
+    if (phaseIdx === 5 && localT <= 0.64 && nextInfo.localT > 0.64 && this.warp > 1) {
       this.setWarp(1);
       if (this.onWarpAutoReset) this.onWarpAutoReset(1);
     }
   }
 
-  /**
-   * Computes complete instantaneous mission telemetry, clock, fuel, ISRU, and active 3D fail state.
-   */
   getSnapshot() {
     const { phase, localT } = this.getPhaseInfo(this.u);
     const ev = this.eval;
-    const surfaceStayDays = 550 + ev.windowSlipDays; // 550d nominal + 780d if ISRU too slow
+    const surfaceStayDays = 550 + ev.windowSlipDays;
 
-    // Mission Elapsed Days (D+NNN)
+    // Default snapshot fields
+    let regime = 'earth'; // 'earth' | 'mars' | 'helio'
+    let body = EARTH;
+    let subLabel = phase.shortLabel;
+    let maneuverClock = 'T+00:00:00';
     let missionDays = 0;
-    if (phase.index === 0) {
-      missionDays = localT * 5.0; // D+0 to D+5 (LEO launch + 5 tanker flights)
-    } else if (phase.index === 1) {
-      missionDays = 5.0 + localT * 0.4; // TMI burn day 5
-    } else if (phase.index === 2) {
-      missionDays = 5.4 + localT * 179.6; // 180-day Hohmann transfer -> D+185
-    } else if (phase.index === 3) {
-      missionDays = 185.0 + localT * 0.25; // Mars EDL (~6 hours capture to pad)
-    } else if (phase.index === 4) {
-      missionDays = 185.25 + localT * surfaceStayDays; // Surface Ops + Sabatier ISRU
-    } else {
-      missionDays = 185.25 + surfaceStayDays + localT * 180.0; // Return 180d transfer + landing
-    }
-
-    // Check if primary fail state has already been triggered at current timeline point
-    let activeFail = null;
-    if (ev.primaryFail) {
-      const f = ev.primaryFail;
-      if (phase.index > f.triggerPhase || (phase.index === f.triggerPhase && localT >= f.triggerLocalT)) {
-        activeFail = f;
-      }
-    }
-
-    // If destroyed at Mars EDL, freeze mission progress metrics appropriately on Mars wreck/skip
-    const isDestroyedOnMars =
-      activeFail && (activeFail.code === 'STEEP_BURNUP' || activeFail.code === 'LOW_THRUST_CRASH');
-    const isSkippedIntoSpace = activeFail && activeFail.code === 'SHALLOW_SKIP';
-    const isStrandedReturn = activeFail && activeFail.code === 'NO_RETURN_FUEL';
-
-    // Telemetry calculations: Velocity (km/s), Delta-v (km/s), Propellant (%), ISRU (%), Distance label
-    let velocityKms = 0;
     let deltaVKms = 0;
-    let fuelPct = 100;
     let isruPct = 0;
-    let distanceLabel = '0 km';
-    let burnIntensity = 0; // 0..1 for Raptor plume & audio
+    let burnIntensity = 0;
+    let activeFail = null;
+    let activeEvent = null;
+    let trajectorySamples = [];
+    let trajectoryBodyR = EARTH.R;
 
-    const cargoPenalty = Math.max(0, (this.settings.cargoTons - 100) * 0.35);
-    const thrustPenalty = Math.max(0, (100 - this.settings.thrustPct) * 0.55);
+    let ship = {
+      x: 0,
+      y: EARTH.R + VEHICLE.starbase.padHeight,
+      vx: 0,
+      vy: 0,
+      pitch: Math.PI / 2,
+      alt: VEHICLE.starbase.padHeight,
+      speed: 0,
+      vr: 0,
+      vt: 0,
+      mach: 0,
+      q: 0,
+      gForce: 1,
+      apo: 0,
+      peri: -EARTH.R,
+      downrange: 0,
+      throttle: 0,
+      enginesOn: false,
+      activeEngines: 0,
+      fuelPct: 100,
+      bellyFlop: false,
+      flapAngle: 0,
+      legsDeployed: false,
+      plasmaLevel: 0,
+      dustLevel: 0,
+      frostLevel: 1,
+      wrecked: false,
+      skipped: false,
+      stranded: false
+    };
 
-    switch (phase.index) {
-      case 0: {
-        // Ascent (0..0.32), stage sep (0.32..0.48), tanker docking & refuel (0.48..1.0)
-        if (localT < 0.35) {
-          const p = localT / 0.35;
-          velocityKms = p * 7.8;
-          deltaVKms = p * 9.3;
-          fuelPct = Math.round(Math.max(14, 100 - p * 84));
-          distanceLabel = `${Math.round(p * 220)} km (Wznoszenie)`;
-          burnIntensity = 1.0;
-        } else if (localT < 0.52) {
-          velocityKms = 7.8;
-          deltaVKms = 9.3;
-          fuelPct = 16;
-          distanceLabel = '280 km (LEO · Separacja)';
-          burnIntensity = 0.35;
+    let booster = {
+      attached: true,
+      phase: 'ATTACHED',
+      x: 0,
+      y: EARTH.R + VEHICLE.starbase.padHeight,
+      vx: 0,
+      vy: 0,
+      pitch: Math.PI / 2,
+      alt: VEHICLE.starbase.padHeight,
+      speed: 0,
+      engines: 33,
+      throttle: 0,
+      gridFinsDeployed: false,
+      fuelPct: 100,
+      sepDist: 0
+    };
+
+    let tanker = { active: false, offsetM: 220, docked: false, tankerIdx: 0 };
+    let chopsticksClosed = 0;
+    let distanceLabel = 'Starbase · Boca Chica';
+    let cruiseT = 0; // 0..1 outbound, or negative return
+    let returnCruiseT = 0;
+
+    // Helper: check earlier Mars EDL failure
+    const marsEdlFail = this.marsEdlTape.failResult;
+    const marsAscentFail = this.marsAscentTape.failResult;
+
+    if (phase.index === 0) {
+      regime = 'earth';
+      body = EARTH;
+      const tQuery = lerp(this.ascentTape.tStart, this.ascentTape.tEnd, localT);
+      const kf = sampleTape(this.ascentTape, tQuery);
+      ship = kf.ship;
+      booster = kf.booster;
+      tanker = kf.tanker || tanker;
+      chopsticksClosed = kf.chopsticksClosed || 0;
+
+      maneuverClock = formatTClock(tQuery);
+      missionDays = tQuery < 560 ? Math.max(0, tQuery / 86400) : 0.1 + ((tQuery - 560) / 180) * 4.9;
+      burnIntensity = ship.enginesOn ? ship.throttle : 0;
+      deltaVKms = tQuery < 560 ? (ship.speed / 1000) * 1.19 : 9.35;
+      activeEvent = getLatestEvent(this.ascentTape.events, tQuery);
+
+      if (tQuery < 0) distanceLabel = 'Starbase OLM · Zapłon';
+      else if (kf.phase === 'REFUEL') distanceLabel = `LEO 200 km · Tanker ${tanker.tankerIdx}/5`;
+      else if (kf.phase === 'ORBIT') distanceLabel = 'Orbita LEO 200 km (SECO)';
+      else distanceLabel = `Boca Chica · ${(ship.alt / 1000).toFixed(1)} km`;
+
+      trajectorySamples = this.ascentTape.keyframes;
+      trajectoryBodyR = EARTH.R;
+
+      if (booster.phase === 'DESTROYED' && ev.boosterLost) {
+        activeFail = {
+          code: 'BOOSTER_LOST',
+          title: 'SUPER HEAVY WPADŁ DO ZATOKI',
+          desc: `Niska siła ciągu (${this.settings.thrustPct}%) wyczerpała rezerwę paliwa RTLS — brak powrotu na wieżę.`
+        };
+      }
+    } else if (phase.index === 1) {
+      regime = 'earth';
+      body = EARTH;
+      const tQuery = lerp(this.tmiTape.tStart, this.tmiTape.tEnd, localT);
+      const kf = sampleTape(this.tmiTape, tQuery);
+      ship = kf.ship;
+      booster.attached = false;
+      booster.phase = this.ascentTape.boosterCaught ? 'CAUGHT' : 'INACTIVE';
+
+      maneuverClock = formatTClock(tQuery);
+      missionDays = 5.0 + localT * 0.4;
+      deltaVKms = (kf.ship.deltaV || 0) / 1000;
+      burnIntensity = ship.enginesOn ? ship.throttle : 0;
+      activeEvent = getLatestEvent(this.tmiTape.events, tQuery);
+      distanceLabel = `Ucieczka TMI · ${(ship.alt / 1000).toFixed(0)} km`;
+      trajectorySamples = this.tmiTape.keyframes;
+      trajectoryBodyR = EARTH.R;
+    } else if (phase.index === 2) {
+      regime = 'helio';
+      body = EARTH;
+      cruiseT = localT;
+      missionDays = 5.4 + localT * 179.6;
+      maneuverClock = `D+${Math.floor(missionDays)}`;
+      const endTmi = this.tmiTape.keyframes[this.tmiTape.keyframes.length - 1].ship;
+      ship = {
+        ...endTmi,
+        enginesOn: false,
+        throttle: 0,
+        activeEngines: 0,
+        speed: 32_700 - localT * 11_200,
+        mach: 0,
+        q: 0,
+        gForce: this.settings.spinGravity ? 0.12 : 0,
+        alt: 0
+      };
+      booster.attached = false;
+      deltaVKms = 0.05;
+      distanceLabel = `${(0.5 + localT * 224.5).toFixed(1)} mln km (Hohmann)`;
+      activeEvent = { code: 'CRUISE', label: 'PRZELOT MIĘDZYPLANETARNY · ELIPSA HOHMANNA' };
+    } else if (phase.index === 3) {
+      regime = 'mars';
+      body = MARS;
+      const tQuery = lerp(this.marsEdlTape.tStart, this.marsEdlTape.tEnd, localT);
+      const kf = sampleTape(this.marsEdlTape, tQuery);
+      ship = kf.ship;
+      booster.attached = false;
+
+      maneuverClock = formatTClock(tQuery);
+      missionDays = 185.0 + (tQuery / 86400);
+      deltaVKms = (kf.ship.deltaV || 0) / 1000;
+      burnIntensity = ship.enginesOn ? ship.throttle : 0;
+      activeEvent = getLatestEvent(this.marsEdlTape.events, tQuery);
+      trajectorySamples = this.marsEdlTape.keyframes;
+      trajectoryBodyR = MARS.R;
+
+      if (marsEdlFail && tQuery >= marsEdlFail.triggerT) {
+        activeFail = marsEdlFail;
+      }
+
+      if (ship.skipped) distanceLabel = 'Ucieczka heliocentryczna (Skip-Out)!';
+      else if (ship.wrecked) distanceLabel = 'Wrak na Marsie (Arcadia)';
+      else if (kf.mode === 'LANDED') distanceLabel = '0.0 km (Arcadia Planitia · Mars)';
+      else distanceLabel = `Mars EDL · ${(ship.alt / 1000).toFixed(1)} km`;
+    } else if (phase.index === 4) {
+      regime = 'mars';
+      body = MARS;
+      booster.attached = false;
+      const endMars = this.marsEdlTape.keyframes[this.marsEdlTape.keyframes.length - 1].ship;
+      const destroyedAtMars = marsEdlFail && (marsEdlFail.code === 'STEEP_BURNUP' || marsEdlFail.code === 'LOW_THRUST_CRASH');
+      const skippedAtMars = marsEdlFail && marsEdlFail.code === 'SHALLOW_SKIP';
+
+      missionDays = 185.25 + localT * surfaceStayDays;
+      maneuverClock = `SOL ${Math.floor((missionDays - 185) / 1.027)}`;
+
+      if (destroyedAtMars || skippedAtMars) {
+        activeFail = marsEdlFail;
+        ship = { ...endMars, enginesOn: false, throttle: 0 };
+        isruPct = 0;
+        distanceLabel = destroyedAtMars ? 'Misja przerwana (Wrak na Marsie)' : 'Dryf heliocentryczny';
+      } else {
+        const rawIsru = ev.slowIsru
+          ? clamp(localT * (this.settings.isruRatePct / 75) * 1.45 * 100, 0, 100)
+          : clamp(localT * (this.settings.isruRatePct / 75) * 100, 0, 100);
+        isruPct = Math.round(rawIsru);
+        ship = {
+          ...endMars,
+          x: 0,
+          y: MARS.R,
+          vx: 0,
+          vy: 0,
+          pitch: Math.PI / 2,
+          alt: 0,
+          speed: 0,
+          vr: 0,
+          vt: 0,
+          mach: 0,
+          q: 0,
+          gForce: 0.38,
+          enginesOn: false,
+          throttle: 0,
+          legsDeployed: true,
+          fuelPct: isruPct,
+          frostLevel: (isruPct / 100) * 0.72,
+          dustLevel: 0.15
+        };
+        distanceLabel = 'Baza Mars · Arcadia Planitia';
+        activeEvent =
+          isruPct >= 100
+            ? { code: 'ISRU_READY', label: 'ZBIORNIKI CH₄/LOX PEŁNE · GOTOWOŚĆ DO POWROTU' }
+            : { code: 'ISRU_ACTIVE', label: 'REAKTOR SABATIERA: CO₂ + 4H₂ → CH₄ + 2H₂O' };
+      }
+      trajectorySamples = this.marsEdlTape.keyframes;
+      trajectoryBodyR = MARS.R;
+    } else {
+      // Phase 5: 0..0.32 Mars Ascent & TEI | 0.32..0.64 Return Cruise | 0.64..1.0 Earth Return & Starbase Catch
+      booster.attached = false;
+      const destroyedAtMars = marsEdlFail && (marsEdlFail.code === 'STEEP_BURNUP' || marsEdlFail.code === 'LOW_THRUST_CRASH');
+      const skippedAtMars = marsEdlFail && marsEdlFail.code === 'SHALLOW_SKIP';
+
+      if (destroyedAtMars || skippedAtMars) {
+        regime = skippedAtMars ? 'helio' : 'mars';
+        body = MARS;
+        activeFail = marsEdlFail;
+        const endMars = this.marsEdlTape.keyframes[this.marsEdlTape.keyframes.length - 1].ship;
+        ship = { ...endMars, enginesOn: false, throttle: 0 };
+        missionDays = 185.25 + surfaceStayDays + localT * 180;
+        maneuverClock = 'ABORT';
+        distanceLabel = destroyedAtMars ? 'Misja zakończona na Marsie' : 'Dryf heliocentryczny';
+      } else if (localT < 0.32) {
+        regime = 'mars';
+        body = MARS;
+        isruPct = 100;
+        const subT = localT / 0.32;
+        const tQuery = lerp(this.marsAscentTape.tStart, this.marsAscentTape.tEnd, subT);
+        const kf = sampleTape(this.marsAscentTape, tQuery);
+        ship = kf.ship;
+        maneuverClock = formatTClock(tQuery);
+        missionDays = 185.25 + surfaceStayDays + tQuery / 86400;
+        deltaVKms = (kf.ship.deltaV || 0) / 1000;
+        burnIntensity = ship.enginesOn ? ship.throttle : 0;
+        activeEvent = getLatestEvent(this.marsAscentTape.events, tQuery);
+        trajectorySamples = this.marsAscentTape.keyframes;
+        trajectoryBodyR = MARS.R;
+
+        if (marsAscentFail && tQuery >= marsAscentFail.triggerT) {
+          activeFail = marsAscentFail;
+          distanceLabel = 'Dryf bez paliwa na orbicie Marsa!';
         } else {
-          const refuelP = (localT - 0.52) / 0.48;
-          const tankerNum = Math.min(5, Math.floor(refuelP * 5) + 1);
-          velocityKms = 7.78;
-          deltaVKms = 0.12;
-          fuelPct = Math.round(16 + refuelP * 84);
-          distanceLabel = `380 km (LEO · Tanker ${tankerNum}/5)`;
-          burnIntensity = 0.0;
+          distanceLabel = `Start z Marsa · ${(ship.alt / 1000).toFixed(1)} km`;
         }
-        break;
-      }
-      case 1: {
-        // Trans-Mars Injection
-        const burnP = Math.min(1, localT / 0.72);
-        velocityKms = 7.78 + burnP * 3.62;
-        deltaVKms = burnP * 3.62;
-        fuelPct = Math.max(18, Math.round(100 - burnP * (62 + cargoPenalty * 0.35)));
-        distanceLabel = `${Math.round(400 + localT * localT * 68000).toLocaleString('pl-PL')} km od Ziemi`;
-        burnIntensity = localT < 0.72 ? 0.95 : 0.0;
-        break;
-      }
-      case 2: {
-        // Hohmann Cruise (heliocentric speed ~32.7 km/s near Earth -> ~21.5 km/s near Mars)
-        velocityKms = 32.7 - localT * 11.2;
-        deltaVKms = 0.05; // Mid-course correction
-        fuelPct = Math.max(10, Math.round(38 - cargoPenalty * 0.35 - thrustPenalty * 0.25));
-        const mlnKm = (0.1 + localT * 224.9).toFixed(1);
-        distanceLabel = `${mlnKm} mln km (Heliocentr.)`;
-        burnIntensity = 0.0;
-        break;
-      }
-      case 3: {
-        // Mars Capture & EDL
-        if (isSkippedIntoSpace) {
-          velocityKms = 6.4;
-          deltaVKms = 0.0;
-          fuelPct = Math.max(5, Math.round(32 - cargoPenalty * 0.3));
-          distanceLabel = 'Ucieczka heliocentryczna!';
-          burnIntensity = 0.0;
-        } else if (isDestroyedOnMars) {
-          velocityKms = 0.0;
-          deltaVKms = 0.65;
-          fuelPct = 0;
-          distanceLabel = '0 km (Wrak na Marsie)';
-          burnIntensity = 0.0;
-        } else if (localT < 0.68) {
-          // Aero entry & belly-flop
-          const aeroP = localT / 0.68;
-          velocityKms = 7.5 - aeroP * 6.85;
-          deltaVKms = 0.0;
-          fuelPct = Math.max(12, Math.round(36 - cargoPenalty * 0.3));
-          distanceLabel = `${Math.round((1 - aeroP) * 115 + 4)} km nad Marsem`;
-          burnIntensity = 0.0;
-        } else {
-          // Flip-and-burn landing
-          const landP = (localT - 0.68) / 0.32;
-          velocityKms = Math.max(0, (1 - landP) * 0.65);
-          deltaVKms = landP * 0.68;
-          fuelPct = Math.max(2, Math.round((36 - cargoPenalty * 0.3) * (1 - landP * 0.85) - thrustPenalty * 0.4));
-          distanceLabel = landP > 0.96 ? '0.0 km (Arcadia Planitia)' : `${((1 - landP) * 4.0).toFixed(1)} km nad Marsem`;
-          burnIntensity = landP < 0.96 ? 0.9 : 0.0;
-        }
-        break;
-      }
-      case 4: {
-        // Surface Ops + Sabatier ISRU
-        if (isDestroyedOnMars) {
-          velocityKms = 0;
-          deltaVKms = 0;
-          fuelPct = 0;
-          isruPct = 0;
-          distanceLabel = 'Misja przerwana (Wrak)';
-        } else if (isSkippedIntoSpace) {
-          velocityKms = 19.8;
-          deltaVKms = 0;
-          fuelPct = 5;
-          isruPct = 0;
-          distanceLabel = 'Dryf poza orbitą Marsa';
-        } else {
-          velocityKms = 0;
-          deltaVKms = 0;
-          // At nominal window (550d), ISRU reaches 100% if rate >= 75%. If slowIsru, extra synodic stay completes fill.
-          const rawIsru = ev.slowIsru
-            ? Math.min(100, localT * (this.settings.isruRatePct / 75) * 1.45 * 100)
-            : Math.min(100, localT * (this.settings.isruRatePct / 75) * 100);
-          isruPct = Math.round(rawIsru);
-          fuelPct = isruPct;
-          distanceLabel = 'Baza Mars · Arcadia Planitia';
-        }
-        burnIntensity = 0;
-        break;
-      }
-      case 5: {
-        // Return & Earth Landing
-        isruPct = isDestroyedOnMars || isSkippedIntoSpace ? 0 : 100;
-        if (isDestroyedOnMars) {
-          velocityKms = 0;
-          deltaVKms = 0;
-          fuelPct = 0;
-          distanceLabel = 'Misja zakończona na Marsie';
-          burnIntensity = 0;
-        } else if (isSkippedIntoSpace) {
-          velocityKms = 18.4;
-          deltaVKms = 0;
-          fuelPct = 0;
-          distanceLabel = 'Dryf heliocentryczny';
-          burnIntensity = 0;
-        } else if (isStrandedReturn) {
-          velocityKms = 3.9;
-          deltaVKms = 3.8;
-          fuelPct = 0;
-          distanceLabel = 'Dryf bez paliwa (Orbita)';
-          burnIntensity = 0;
-        } else if (localT < 0.22) {
-          // Mars Ascent + TEI
-          const ascP = localT / 0.22;
-          velocityKms = ascP * 5.8;
-          deltaVKms = ascP * 5.8;
-          fuelPct = Math.max(14, Math.round(100 - ascP * (76 + cargoPenalty * 0.5)));
-          distanceLabel = `${Math.round(ascP * 1800)} km od Marsa (TEI)`;
-          burnIntensity = 0.92;
-        } else if (localT < 0.82) {
-          // Return Cruise
-          const retP = (localT - 0.22) / 0.60;
-          velocityKms = 21.8 + retP * 11.0;
-          deltaVKms = 5.8;
-          fuelPct = Math.max(10, Math.round(24 - cargoPenalty * 0.25));
-          distanceLabel = `${((1 - retP) * 210).toFixed(1)} mln km do Ziemi`;
-          burnIntensity = 0;
-        } else {
-          // Earth EDL & Tower Catch / Landing
-          const edlP = (localT - 0.82) / 0.18;
-          velocityKms = Math.max(0, (1 - edlP) * 11.1);
-          deltaVKms = 5.8 + edlP * 0.55;
-          fuelPct = Math.max(3, Math.round((14 - cargoPenalty * 0.15) * (1 - edlP * 0.78)));
-          distanceLabel = edlP > 0.95 ? '0.0 km (Starbase · Ziemia)' : `${((1 - edlP) * 95).toFixed(1)} km nad Ziemią`;
-          burnIntensity = edlP > 0.55 && edlP < 0.96 ? 0.88 : 0;
-        }
-        break;
+      } else if (marsAscentFail) {
+        regime = 'mars';
+        body = MARS;
+        activeFail = marsAscentFail;
+        const endAsc = this.marsAscentTape.keyframes[this.marsAscentTape.keyframes.length - 1].ship;
+        ship = { ...endAsc, enginesOn: false, throttle: 0, stranded: true };
+        missionDays = 185.25 + surfaceStayDays + localT * 180;
+        maneuverClock = 'DRY ORBIT';
+        distanceLabel = 'Dryf bez paliwa na orbicie Marsa!';
+        trajectorySamples = this.marsAscentTape.keyframes;
+        trajectoryBodyR = MARS.R;
+      } else if (localT < 0.64) {
+        regime = 'helio';
+        body = EARTH;
+        isruPct = 100;
+        returnCruiseT = (localT - 0.32) / 0.32;
+        missionDays = 185.25 + surfaceStayDays + returnCruiseT * 179.5;
+        maneuverClock = `D+${Math.floor(missionDays)}`;
+        const endAsc = this.marsAscentTape.keyframes[this.marsAscentTape.keyframes.length - 1].ship;
+        ship = {
+          ...endAsc,
+          enginesOn: false,
+          throttle: 0,
+          speed: 21_500 + returnCruiseT * 11_200,
+          mach: 0,
+          q: 0,
+          gForce: this.settings.spinGravity ? 0.12 : 0,
+          alt: 0
+        };
+        deltaVKms = 5.82;
+        distanceLabel = `${((1 - returnCruiseT) * 210).toFixed(1)} mln km do Ziemi`;
+        activeEvent = { code: 'RETURN_CRUISE', label: 'PRZELOT POWROTNY DO ZIEMI (180 DNI)' };
+      } else {
+        regime = 'earth';
+        body = EARTH;
+        isruPct = 100;
+        const subT = (localT - 0.64) / 0.36;
+        const tQuery = lerp(this.earthReturnTape.tStart, this.earthReturnTape.tEnd, subT);
+        const kf = sampleTape(this.earthReturnTape, tQuery);
+        ship = kf.ship;
+        chopsticksClosed = kf.chopsticksClosed || 0;
+        maneuverClock = formatTClock(tQuery);
+        missionDays = 185.25 + surfaceStayDays + 179.5 + tQuery / 86400;
+        deltaVKms = (kf.ship.deltaV || 0) / 1000;
+        burnIntensity = ship.enginesOn ? ship.throttle : 0;
+        activeEvent = getLatestEvent(this.earthReturnTape.events, tQuery);
+        trajectorySamples = this.earthReturnTape.keyframes;
+        trajectoryBodyR = EARTH.R;
+        subLabel = kf.mode === 'CAUGHT' ? 'STARSHIP ZŁAPANY NA STARBASE!' : 'POWRÓT · WEJŚCIE & CHOPSTICK CATCH';
+        distanceLabel =
+          kf.mode === 'CAUGHT'
+            ? 'Starbase Tower · Złapany (92 m)'
+            : `Boca Chica Entry · ${(ship.alt / 1000).toFixed(1)} km`;
       }
     }
 
@@ -399,7 +659,6 @@ export class MissionEngine {
 
     const win = LAUNCH_WINDOWS[this.settings.windowIndex] || LAUNCH_WINDOWS[0];
     const currentDate = new Date(win.epochMs + missionDays * 86400 * 1000).toISOString().slice(0, 10);
-
     const returnWindowDay = Math.round(185 + surfaceStayDays);
     const daysToReturn = Math.max(0, Math.round(returnWindowDay - missionDays));
 
@@ -407,21 +666,49 @@ export class MissionEngine {
       u: this.u,
       warp: this.warp,
       phase,
+      subLabel,
       localT,
+      regime,
+      body,
+      cruiseT,
+      returnCruiseT,
       missionDays,
       metClock,
+      maneuverClock,
       currentDate,
-      velocityKms,
+      ship,
+      booster,
+      tanker,
+      chopsticksClosed,
+      velocityKms: ship.speed / 1000,
       deltaVKms,
-      fuelPct,
+      fuelPct: Math.round(clamp(ship.fuelPct, 0, 100)),
+      boosterFuelPct: Math.round(clamp(booster.fuelPct, 0, 100)),
       isruPct,
       distanceLabel,
       burnIntensity,
       daysToReturn,
       returnWindowDay,
       activeFail,
+      activeEvent,
+      trajectorySamples,
+      trajectoryBodyR,
       eval: ev,
       settings: this.settings
     };
   }
+}
+
+function nextPhaseAutoReset(nextPhase, prevIdx) {
+  return nextPhase.index !== prevIdx && nextPhase.safeLandingReset;
+}
+
+function formatTClock(tSec) {
+  const sign = tSec < 0 ? 'T−' : 'T+';
+  const a = Math.abs(tSec);
+  const h = Math.floor(a / 3600);
+  const m = Math.floor((a % 3600) / 60);
+  const s = Math.floor(a % 60);
+  const pad = (n) => String(n).padStart(2, '0');
+  return `${sign}${pad(h)}:${pad(m)}:${pad(s)}`;
 }
